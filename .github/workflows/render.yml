@@ -1,0 +1,36 @@
+name: Auto Render 3D Avatar
+
+on:
+  push:
+    paths:
+      - 'voice.mp3'
+
+jobs:
+  build-video:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg xvfb libgbm1
+          npm install puppeteer
+
+      - name: Render 3D frames
+        run: xvfb-run --auto-servernum node render.js
+
+      - name: Compile final MP4 video
+        run: |
+          ffmpeg -framerate 30 -i frames/frame_%05d.png -i voice.mp3 -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest output.mp4
+
+      - name: Upload final video
+        uses: actions/upload-artifact@v4
+        with:
+          name: Final-3D-Video
+          path: output.mp4
