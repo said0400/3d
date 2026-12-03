@@ -9,8 +9,21 @@ const http = require('http');
   const deltaSec = 1 / fps;
   if (!fs.existsSync('frames')) fs.mkdirSync('frames');
 
-  // استخراج بيانات الصوت
-  execSync(`ffmpeg -y -i voice.mp3 -ac 1 -ar 16000 -f s16le audio.raw`);
+  // البحث التلقائي عن أي ملف صوتي يبدأ بـ voice. بأي صيغة
+  const supportedExts = ['.mp3', '.wav', '.m4a', '.ogg', '.aac', '.flac', '.opus'];
+  const files = fs.readdirSync(__dirname);
+  const audioFile = files.find(f => 
+    f.toLowerCase().startsWith('voice.') && 
+    supportedExts.includes(path.extname(f).toLowerCase())
+  );
+
+  if (!audioFile) {
+    throw new Error('لم يتم العثور على أي ملف صوتي باسم voice (mp3, wav, m4a, ogg...)');
+  }
+  console.log(`Found audio file: ${audioFile}`);
+
+  // تحويل أي صيغة صوتية إلى بيانات خام (PCM) عبر FFmpeg
+  execSync(`ffmpeg -y -i "${audioFile}" -ac 1 -ar 16000 -f s16le audio.raw`);
   const rawBuffer = fs.readFileSync('audio.raw');
   const samples = new Int16Array(rawBuffer.buffer, rawBuffer.byteOffset, rawBuffer.length / 2);
 
@@ -62,5 +75,5 @@ const http = require('http');
 
   await browser.close();
   server.close();
-  console.log('All frames rendered!');
+  console.log('All frames rendered successfully!');
 })();
