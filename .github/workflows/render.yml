@@ -1,10 +1,10 @@
 name: Auto Render 3D Avatar
 
 on:
-  workflow_dispatch: # يسمح لك بتشغيل العملية يدوياً بضغطة زر
+  workflow_dispatch:
   push:
     paths:
-      - 'voice.*' # يشتغل تلقائياً عند رفع voice.mp3 أو voice.wav أو voice.m4a إلخ
+      - 'voice.*'
 
 jobs:
   build-video:
@@ -21,7 +21,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg xvfb libgbm1
-          npm install puppeteer
+          npm install puppeteer three
 
       - name: Render 3D frames
         run: xvfb-run --auto-servernum node render.js
