@@ -8,8 +8,8 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "https://unpkg.com",
-        "three/addons/": "https://unpkg.com"
+        "three": "/node_modules/three/build/three.module.js",
+        "three/addons/": "/node_modules/three/examples/jsm/"
       }
     }
   </script>
@@ -19,7 +19,6 @@
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 
-    // مقاس فيديو طولي (TikTok / Reels / Shorts)
     const width = 1080, height = 1920;
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(32, width / height, 0.1, 100);
@@ -29,7 +28,6 @@
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     document.body.appendChild(renderer.domElement);
 
-    // إضاءة استوديو احترافية
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.5);
     keyLight.position.set(1.5, 2.5, 3);
     scene.add(keyLight);
@@ -43,70 +41,65 @@
     const actions = [];
     let currentActionIndex = 0;
     let lastSwitchTime = 0;
-
-    // مصفوفة لحفظ أجزاء الوجه التي تحتوي على تعابير ARKit
     const morphMeshes = [];
     window.isModelReady = false;
 
     const gltfLoader = new GLTFLoader();
     const fbxLoader = new FBXLoader();
 
-    // دالة مساعدة لتنظيف مسارات عظام Mixamo لتتوافق مع GLB
     function cleanAnimationClip(clip) {
       clip.tracks.forEach((track) => {
         track.name = track.name.replace(/^mixamorig:?/, '');
       });
-      // إزالة حركة انتقال الموقع (Position) حتى لا يخرج المذيع من الكادر
       clip.tracks = clip.tracks.filter(track => !track.name.endsWith('.position'));
       return clip;
     }
 
     async function init() {
-      // 1. تحميل الشخصية
-      const gltf = await gltfLoader.loadAsync('avatar.glb');
-      const model = gltf.scene;
-      scene.add(model);
+      try {
+        console.log('Loading avatar.glb...');
+        const gltf = await gltfLoader.loadAsync('avatar.glb');
+        const model = gltf.scene;
+        scene.add(model);
 
-      // ضبط الكاميرا تلقائياً على الصدر والرأس
-      const box = new THREE.Box3().setFromObject(model);
-      const size = box.getSize(new THREE.Vector3());
-      const center = box.getCenter(new THREE.Vector3());
-      camera.position.set(center.x, box.min.y + size.y * 0.82, size.y * 1.15);
-      camera.lookAt(center.x, box.min.y + size.y * 0.80, center.z);
+        const box = new THREE.Box3().setFromObject(model);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+        camera.position.set(center.x, box.min.y + size.y * 0.82, size.y * 1.15);
+        camera.lookAt(center.x, box.min.y + size.y * 0.80, center.z);
 
-      // جمع كل شبكات الوجه (الراس، الأسنان، الرموش) لتحريك الفم والعينين
-      model.traverse((child) => {
-        if (child.isMesh && child.morphTargetDictionary) {
-          morphMeshes.push(child);
+        model.traverse((child) => {
+          if (child.isMesh && child.morphTargetDictionary) {
+            morphMeshes.push(child);
+          }
+        });
+
+        mixer = new THREE.AnimationMixer(model);
+        const animFiles = ['talk1.fbx', 'talk2.fbx', 'talk3.fbx'];
+
+        for (let i = 0; i < animFiles.length; i++) {
+          console.log('Loading ' + animFiles[i] + '...');
+          const fbx = await fbxLoader.loadAsync(animFiles[i]);
+          if (fbx.animations && fbx.animations.length > 0) {
+            const clip = cleanAnimationClip(fbx.animations[0]);
+            const action = mixer.clipAction(clip);
+            actions.push(action);
+          }
         }
-      });
 
-      // 2. تحميل حركات Mixamo الثلاث ودمجها
-      mixer = new THREE.AnimationMixer(model);
-      const animFiles = ['talk1.fbx', 'talk2.fbx', 'talk3.fbx'];
+        if (actions.length > 0) actions[0].play();
 
-      for (let i = 0; i < animFiles.length; i++) {
-        const fbx = await fbxLoader.loadAsync(animFiles[i]);
-        if (fbx.animations && fbx.animations.length > 0) {
-          const clip = cleanAnimationClip(fbx.animations[0]);
-          const action = mixer.clipAction(clip);
-          actions.push(action);
-        }
+        renderer.render(scene, camera);
+        console.log('Model and animations ready!');
+        window.isModelReady = true;
+      } catch (err) {
+        console.error('INIT_ERROR:', err.message || err);
       }
-
-      if (actions.length > 0) {
-        actions[0].play();
-      }
-
-      renderer.render(scene, camera);
-      window.isModelReady = true;
     }
 
-    // دالة لضبط أي تعبير وجه (Blendshape) عبر الاسم
     function setMorph(name, value) {
       for (const mesh of morphMeshes) {
         const dict = mesh.morphTargetDictionary;
-        // البحث عن الاسم سواء كان بحروف كبيرة أو صغيرة
         const key = Object.keys(dict).find(k => k.toLowerCase() === name.toLowerCase());
         if (key !== undefined) {
           mesh.morphTargetInfluences[dict[key]] = value;
@@ -114,36 +107,28 @@
       }
     }
 
-    // دالة التصيير لكل إطار
     window.renderFrame = (timeSec, deltaSec, volume) => {
-      // تحديث حركة اليدين والجسم
       if (mixer) {
         mixer.update(deltaSec);
-
-        // تبديل حركة اليدين كل 7 ثوانٍ بنعومة
         if (actions.length > 1 && timeSec - lastSwitchTime > 7.0) {
           const prevAction = actions[currentActionIndex];
           currentActionIndex = (currentActionIndex + 1) % actions.length;
           const nextAction = actions[currentActionIndex];
-
           nextAction.reset().play();
           prevAction.crossFadeTo(nextAction, 0.8, true);
           lastSwitchTime = timeSec;
         }
       }
 
-      // 1. حركة الفم والشفاه مع الصوت
       setMorph('jawOpen', volume * 0.85);
       setMorph('mouthFunnel', volume * 0.25);
       setMorph('mouthSmileLeft', 0.15 + volume * 0.15);
       setMorph('mouthSmileRight', 0.15 + volume * 0.15);
 
-      // 2. حركة الحواجب مع نبرة الصوت
       setMorph('browInnerUp', volume * 0.45);
       setMorph('browOuterUpLeft', volume * 0.25);
       setMorph('browOuterUpRight', volume * 0.25);
 
-      // 3. رمش العينين التلقائي كل 3.5 ثوانٍ
       const blinkCycle = timeSec % 3.5;
       let blinkVal = 0;
       if (blinkCycle > 3.3 && blinkCycle < 3.45) {
