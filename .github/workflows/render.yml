@@ -1,9 +1,10 @@
 name: Auto Render 3D Avatar
 
 on:
+  workflow_dispatch: # يسمح لك بتشغيل العملية يدوياً بضغطة زر
   push:
     paths:
-      - 'voice.mp3'
+      - 'voice.*' # يشتغل تلقائياً عند رفع voice.mp3 أو voice.wav أو voice.m4a إلخ
 
 jobs:
   build-video:
@@ -27,7 +28,8 @@ jobs:
 
       - name: Compile final MP4 video
         run: |
-          ffmpeg -framerate 30 -i frames/frame_%05d.png -i voice.mp3 -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest output.mp4
+          AUDIO_FILE=$(ls voice.* | head -n 1)
+          ffmpeg -framerate 30 -i frames/frame_%05d.png -i "$AUDIO_FILE" -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest output.mp4
 
       - name: Upload final video
         uses: actions/upload-artifact@v4
