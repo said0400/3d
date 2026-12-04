@@ -3,1036 +3,705 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
   <title>Avatar Motion Renderer</title>
-
   <style>
-    html,
-    body {
-      width: 100%;
-      height: 100%;
-      margin: 0;
-      padding: 0;
-      overflow: hidden;
-      background: #00ff00;
-    }
-
-    body {
-      font-family: Arial, Tahoma, sans-serif;
-    }
-
-    canvas {
-      display: block;
-      width: 100%;
-      height: 100%;
-    }
+    html, body { width:100%; height:100%; margin:0; padding:0; overflow:hidden; background:#00ff00; }
+    canvas { display:block; width:100%; height:100%; }
   </style>
 </head>
-
 <body>
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "./node_modules/three/build/three.module.js",
-        "three/addons/": "./node_modules/three/examples/jsm/"
-      }
+<script type="importmap">
+{
+  "imports": {
+    "three": "./node_modules/three/build/three.module.js",
+    "three/addons/": "./node_modules/three/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+/* ============================ الإعدادات ============================ */
+const MODEL_FILE = "avatar.glb";
+const BACKGROUND = 0x00ff00;     // أخضر للـ Chroma Key
+const USE_PEN = false;           // true: يستعمل الوضع التلقائي حركات القلم أيضاً
+const REST_CURL = 14;            // انحناء الأصابع الطبيعي (درجات)
+const VOL = { silence: 0.05, talk: 0.18, fast: 0.40, spike: 0.55 };   // عتبات الصوت
+
+/* ============================ المشهد ============================ */
+const V3 = THREE.Vector3, Q = THREE.Quaternion;
+const TAU = Math.PI * 2;
+const clamp = THREE.MathUtils.clamp;
+const ss = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(BACKGROUND);
+
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.01, 1000);
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+document.body.appendChild(renderer.domElement);
+
+const loader = new GLTFLoader();
+let model = null, modelReady = false, pen = null;
+let modelCenter = new V3(), modelHeight = 2, cameraBaseY = 1.2, cameraBaseDistance = 3, cameraTargetY = 1.2;
+
+/* ============================ الشخصية: العظام والـ Morphs ============================ */
+/*
+  مهم: GLTFLoader يحذف النقطتين من أسماء العظام ("mixamorig:Spine" تصبح "mixamorigSpine"),
+  لذلك أسماء العظام هنا تُطبَّع (حروف صغيرة بلا رموز وبلا البادئة mixamorig).
+*/
+const norm = (n) => n.toLowerCase().replace(/[^a-z0-9]/g, "").replace(/^mixamorig\d*/, "");
+const boneMap = new Map();       // اسم مُطبَّع -> Bone
+const restQ = new Map();         // Bone -> Quaternion (وضعية الراحة بعد خفض الذراعين)
+const restWQ = new Map();        // Bone -> World Quaternion في وضعية الراحة
+const restDir = new Map();       // مجموعة -> اتجاه العظم نحو ابنه (للـ twist)
+const morphMeshes = [];
+const SIDE = { l: 1, r: -1 };    // l على محور +X بعد تصحيح الاتجاه
+
+const fingerJoints = (side, name) =>
+  [1, 2, 3].map((n, i) => [`${side}hand${name}${n}`, [0.9, 1, 0.7][i]]);
+
+const BONE_GROUPS = {
+  torso: [["spine", 0.3], ["spine1", 0.3], ["spine2", 0.4]],
+  neck: [["neck", 1]], head: [["head", 1]],
+  lSh: [["leftshoulder", 1]], rSh: [["rightshoulder", 1]],
+  lArm: [["leftarm", 1]], rArm: [["rightarm", 1]],
+  lFore: [["leftforearm", 1]], rFore: [["rightforearm", 1]],
+  lHand: [["lefthand", 1]], rHand: [["righthand", 1]],
+  lIdx: fingerJoints("left", "index"), lMid: fingerJoints("left", "middle"),
+  lRng: fingerJoints("left", "ring"), lPnk: fingerJoints("left", "pinky"),
+  rIdx: fingerJoints("right", "index"), rMid: fingerJoints("right", "middle"),
+  rRng: fingerJoints("right", "ring"), rPnk: fingerJoints("right", "pinky")
+};
+const CHILD = {
+  lArm: "leftforearm", rArm: "rightforearm",
+  lFore: "lefthand", rFore: "righthand",
+  lHand: "lefthandmiddle1", rHand: "righthandmiddle1"
+};
+
+/*
+  القنوات (كلها بالدرجات، اليمين/اليسار من منظور المشاهد):
+  torso/neck/head : pitch (+ = انحناء للأمام/خفض الرأس) ، yaw (+ = نحو يمين الشاشة) ، roll (+ = ميل نحو يمين الشاشة)
+  lSh/rSh         : up (رفع الكتف)
+  lArm/rArm       : fwd (رفع للأمام) ، out (ابتعاد عن الجسم) ، twist
+  lFore/rFore     : bend (ثني المرفق) ، twist
+  lHand/rHand     : fwd ، side ، twist
+  lIdx.. rPnk     : curl (ثني الأصبع)
+*/
+const CH_ORDER = ["twist", "out", "fwd", "side", "up", "pitch", "yaw", "roll", "bend", "curl"];
+
+function desiredAxis(group, ch) {
+  const s = group[0] === "l" ? SIDE.l : group[0] === "r" ? SIDE.r : 1;
+  switch (ch) {
+    case "pitch": return new V3(1, 0, 0);
+    case "yaw": return new V3(0, 1, 0);
+    case "roll": return new V3(0, 0, -1);
+    case "fwd": case "bend": return new V3(-1, 0, 0);
+    case "out": case "up": case "side": return new V3(0, 0, s);
+    case "curl": return new V3(0, 0, -s);
+    case "twist": {
+      const d = restDir.get(group);
+      return d ? d.clone().multiplyScalar(-s) : null;
     }
-  </script>
+  }
+  return null;
+}
 
-  <script type="module">
-    import * as THREE from "three";
-    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+/* يختار محور العظم المحلي الأقرب للمحور العالمي المطلوب (معايرة تلقائية) */
+function calibrate(bone, worldAxis) {
+  const wq = restWQ.get(bone);
+  if (!wq || !worldAxis) return null;
+  let best = null, bestAbs = 0;
+  for (const a of [new V3(1, 0, 0), new V3(0, 1, 0), new V3(0, 0, 1)]) {
+    const d = a.clone().applyQuaternion(wq).dot(worldAxis);
+    if (Math.abs(d) > bestAbs) { bestAbs = Math.abs(d); best = a.multiplyScalar(Math.sign(d)); }
+  }
+  return best;
+}
 
-    const MODEL_FILE = "avatar.glb";
+const rigCache = new Map();
+function getRig(key) {
+  if (rigCache.has(key)) return rigCache.get(key);
+  const [group, ch] = key.split(".");
+  const list = BONE_GROUPS[group] || [];
+  const rig = [];
+  const axisWorld = desiredAxis(group, ch);
+  for (const [name, w] of list) {
+    const bone = boneMap.get(name);
+    if (!bone) continue;
+    const axis = calibrate(bone, axisWorld);
+    if (axis) rig.push({ bone, axis, w });
+  }
+  rigCache.set(key, rig);
+  return rig;
+}
 
-    const scene = new THREE.Scene();
+function registerModelObjects() {
+  model.traverse((o) => {
+    if (o.isBone) boneMap.set(norm(o.name), o);
+    if (o.isMesh && o.morphTargetDictionary && o.morphTargetInfluences) morphMeshes.push(o);
+  });
+  console.log("Bones found:", boneMap.size, "| Morph meshes:", morphMeshes.length);
+  if (!boneMap.has("spine") || !boneMap.has("leftarm")) {
+    console.warn("Mixamo bones not found. Names:", [...boneMap.keys()].slice(0, 30).join(", "));
+  }
+}
 
-    /*
-      الخلفية الخضراء مناسبة لـ Chroma Key.
-      غيّرها إلى 0x0b1020 إذا لم تكن تريد خلفية خضراء.
-    */
-    scene.background = new THREE.Color(0x00ff00);
+/* يدير الشخصية نحو الكاميرا، يخفض الذراعين من T-pose، ثم يحفظ وضعية الراحة */
+function prepareRig() {
+  model.updateMatrixWorld(true);
+  const la = boneMap.get("leftarm"), ra = boneMap.get("rightarm");
 
-    const camera = new THREE.PerspectiveCamera(
-      30,
-      window.innerWidth / window.innerHeight,
-      0.01,
-      1000
-    );
+  if (la && ra) {
+    const pl = la.getWorldPosition(new V3()), pr = ra.getWorldPosition(new V3());
+    if (pl.x < pr.x - 1e-4) { model.rotation.y += Math.PI; model.updateMatrixWorld(true); }
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      preserveDrawingBuffer: true,
-      alpha: false
-    });
+    for (const s of ["l", "r"]) {
+      const arm = s === "l" ? la : ra;
+      const fore = boneMap.get(s === "l" ? "leftforearm" : "rightforearm");
+      if (!fore) continue;
+      const dir = fore.getWorldPosition(new V3()).sub(arm.getWorldPosition(new V3())).normalize();
+      const target = new V3(SIDE[s] * 0.10, -1, 0.02).normalize();
+      const dq = new Q().setFromUnitVectors(dir, target);
+      const pq = arm.parent.getWorldQuaternion(new Q());
+      const wq = arm.getWorldQuaternion(new Q());
+      arm.quaternion.copy(pq.invert().multiply(dq.multiply(wq)));
+      arm.updateMatrixWorld(true);
+    }
+  }
 
-    renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio, 2)
-    );
+  model.updateMatrixWorld(true);
+  for (const bone of boneMap.values()) {
+    restQ.set(bone, bone.quaternion.clone());
+    restWQ.set(bone, bone.getWorldQuaternion(new Q()));
+  }
+  for (const [group, childName] of Object.entries(CHILD)) {
+    const b = boneMap.get(BONE_GROUPS[group][0][0]), c = boneMap.get(childName);
+    if (b && c) restDir.set(group, c.getWorldPosition(new V3()).sub(b.getWorldPosition(new V3())).normalize());
+  }
+}
 
-    renderer.setSize(
-      window.innerWidth,
-      window.innerHeight,
-      false
-    );
+/* ---------------- Morph Targets (ARKit) ---------------- */
+const normMorph = (n) => n.toLowerCase().replace(/[^a-z0-9]/g, "");
+const morphCache = new Map();
+const touchedMorphs = new Set();
 
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+function morphRefs(name) {
+  if (!morphCache.has(name)) {
+    const wanted = normMorph(name), refs = [];
+    for (const mesh of morphMeshes) {
+      const key = Object.keys(mesh.morphTargetDictionary).find((k) => normMorph(k) === wanted);
+      if (key) refs.push({ mesh, index: mesh.morphTargetDictionary[key] });
+    }
+    morphCache.set(name, refs);
+  }
+  return morphCache.get(name);
+}
+function setMorph(name, v) {
+  for (const r of morphRefs(name)) r.mesh.morphTargetInfluences[r.index] = clamp(v, 0, 1);
+}
 
-    document.body.appendChild(renderer.domElement);
+/* ============================ مكتبة الحركات ============================ */
+const FACE = {
+  smile:    { mouthSmileLeft: .5, mouthSmileRight: .5, cheekSquintLeft: .25, cheekSquintRight: .25 },
+  serious:  { browDownLeft: .3, browDownRight: .3, mouthPressLeft: .25, mouthPressRight: .25 },
+  sad:      { browInnerUp: .7, mouthFrownLeft: .55, mouthFrownRight: .55, eyeSquintLeft: .15, eyeSquintRight: .15 },
+  angry:    { browDownLeft: .9, browDownRight: .9, noseSneerLeft: .4, noseSneerRight: .4, eyeSquintLeft: .35, eyeSquintRight: .35, mouthPressLeft: .35, mouthPressRight: .35 },
+  fear:     { browInnerUp: .8, browOuterUpLeft: .4, browOuterUpRight: .4, eyeWideLeft: .8, eyeWideRight: .8, mouthStretchLeft: .4, mouthStretchRight: .4 },
+  surprise: { browInnerUp: .8, browOuterUpLeft: .85, browOuterUpRight: .85, eyeWideLeft: .9, eyeWideRight: .9, jawOpen: .28 },
+  doubt:    { browDownLeft: .55, browOuterUpRight: .65, eyeSquintLeft: .3, mouthFrownLeft: .3, mouthPressRight: .25 },
+  confused: { browInnerUp: .5, browDownLeft: .35, browOuterUpRight: .4, mouthFrownLeft: .2, mouthFrownRight: .2, eyeSquintRight: .15 },
+  relief:   { mouthSmileLeft: .4, mouthSmileRight: .4, eyeBlinkLeft: .3, eyeBlinkRight: .3, browInnerUp: .25 },
+  concern:  { browInnerUp: .6, browDownLeft: .15, browDownRight: .15, mouthFrownLeft: .25, mouthFrownRight: .25 },
+  brows:    { browInnerUp: .6, browOuterUpLeft: .7, browOuterUpRight: .7 },
+  frown:    { browDownLeft: .8, browDownRight: .8 },
+  blink:    { eyeBlinkLeft: 1, eyeBlinkRight: 1 }
+};
 
-    const loader = new GLTFLoader();
+const M = {};
+const P = (...o) => Object.assign({}, ...o);
+const arm = (s, fwd = 0, out = 0, bend = 0, twist = 0) => ({
+  [`${s}Arm.fwd`]: fwd, [`${s}Arm.out`]: out, [`${s}Fore.bend`]: bend, [`${s}Arm.twist`]: twist
+});
+const both = (...a) => P(arm("l", ...a), arm("r", ...a));
+const fing = (s, i = 0, m = 0, r = 0, p = 0) => ({
+  [`${s}Idx.curl`]: i, [`${s}Mid.curl`]: m, [`${s}Rng.curl`]: r, [`${s}Pnk.curl`]: p
+});
+const FLAT = -REST_CURL, FIST = 70;
+const POINT = (s) => fing(s, FLAT, FIST, FIST, FIST);
+const sh = (v) => ({ "lSh.up": v, "rSh.up": v });
+const T = (p = 0, y = 0, r = 0) => ({ "torso.pitch": p, "torso.yaw": y, "torso.roll": r });
+const H = (p = 0, y = 0, r = 0, n = 0.3) => ({
+  "head.pitch": p, "head.yaw": y, "head.roll": r,
+  "neck.pitch": p * n, "neck.yaw": y * n, "neck.roll": r * n
+});
+const mo = (name, dur, pose = {}, x = {}) => {
+  M[name] = { name, dur, pose, osc: {}, face: {}, att: 0.4, rel: 0.45, prio: 1, ...x };
+};
+const faceMo = (name, face, dur = 2.8) => mo(name, dur, {}, { face, att: 0.35, rel: 0.6 });
 
-    let model = null;
-    let modelReady = false;
+/* ----- أساسية ----- */
+mo("idle", 6, P(arm("l", 0, 2, 10), arm("r", 0, 2, 10)), {
+  loop: true, prio: -1,
+  osc: { "torso.roll": [0.7, 0.17], "torso.pitch": [0.5, 0.25, 1], "head.roll": [0.5, 0.17, 1],
+         "head.yaw": [0.8, 0.11], "neck.pitch": [0.4, 0.2, 2] }
+});
+mo("neutralIdle", 6, P(arm("l", 2, 4, 16), arm("r", 2, 4, 16)), {
+  loop: true, prio: 0, ambient: true, osc: { "torso.pitch": [0.6, 0.22] }
+});
+mo("returnToIdle", 1, {}, { clearAll: true });
 
-    const bones = new Map();
-    const initialBoneRotations = new Map();
-    const morphMeshes = [];
+mo("greeting", 3.4, P(arm("r", 28, 40, 105), fing("r", FLAT, FLAT, FLAT, FLAT), H(4)), {
+  att: 0.5, rel: 0.6, face: FACE.smile,
+  osc: { "rHand.side": [24, 2.6], "rArm.out": [5, 2.6, 1.5], "head.pitch": [2, 1.3] }
+});
+mo("farewell", 3.8, P(arm("r", 28, 42, 105), fing("r", FLAT, FLAT, FLAT, FLAT), H(5), T(2)), {
+  att: 0.5, rel: 0.8, face: FACE.smile,
+  osc: { "rHand.side": [24, 2.4], "rArm.out": [5, 2.4, 1.5], "head.pitch": [3, 1.2] }
+});
 
-    let modelCenter = new THREE.Vector3();
-    let modelHeight = 2;
-    let cameraBaseY = 1.2;
-    let cameraBaseDistance = 3;
-    let cameraTargetY = 1.2;
+const talk = (name, k, f) => mo(name, 6,
+  P(arm("r", 8 * k, 6 * k, 32 + 10 * k), arm("l", 5 * k, 6 * k, 26 + 8 * k)), {
+    loop: true, prio: 0, ambient: true, vol: true,
+    osc: { "rFore.bend": [8 * k, f, 0.5], "rArm.fwd": [5 * k, f * 0.7], "lFore.bend": [6 * k, f * 0.8, 2],
+           "rHand.fwd": [6 * k, f * 1.2], "head.pitch": [1.5 * k, f * 0.9], "head.yaw": [2 * k, f * 0.35, 1],
+           "torso.pitch": [0.8 * k, f * 0.5] }
+  });
+talk("slowTalkGesture", 0.6, 0.45);
+talk("talkGesture", 1, 0.8);
+talk("fastTalkGesture", 1.6, 1.5);
 
-    let currentMotion = "idle";
-    let previousMotion = "idle";
+/* الحركات الأصلية في الملف القديم */
+mo("explain", 4, P(both(30, 28, 70), H(1)), { osc: { "rFore.bend": [6, 0.7], "lFore.bend": [6, 0.6, 1.5], "head.roll": [2, 0.5] } });
+mo("point", 3.2, P(arm("r", 75, 6, 25), POINT("r"), H(2)));
+mo("think", 4.2, P(H(-10, 0, 8), T(2)));
+mo("emphasis", 3, P(arm("r", 45, 12, 70), T(4), H(1, 0, -2)));
 
-    let currentMotionStart = 0;
-    let previousMotionStart = 0;
-    let blendStartTime = 0;
+/* ----- الرأس والنظر ----- */
+mo("nodYes", 1.4, {}, { att: 0.15, rel: 0.25, osc: { "head.pitch": [9, 2.4], "neck.pitch": [3, 2.4] } });
+mo("shakeNo", 1.6, {}, { att: 0.15, rel: 0.25, osc: { "head.yaw": [14, 2.6], "neck.yaw": [4, 2.6] } });
+mo("headTiltLeft", 2.2, H(0, 0, -12));
+mo("headTiltRight", 2.2, H(0, 0, 12));
+mo("lookLeft", 2.2, P(H(0, -26, 0, 0.3), T(0, -4)));
+mo("lookRight", 2.2, P(H(0, 26, 0, 0.3), T(0, 4)));
+mo("lookUp", 2.2, H(-18, 0, 0, 0.35));
+mo("lookDown", 2.2, H(16, 0, 0, 0.3));
+mo("lookAtCamera", 1.2, H(2), { att: 0.3 });
+mo("lookAround", 3.6, H(2), {
+  face: FACE.concern, att: 0.5,
+  osc: { "head.yaw": [22, 0.55], "neck.yaw": [6, 0.55], "torso.yaw": [3, 0.55, 0.3] }
+});
+mo("slowHeadTurn", 3.5, H(0, 28, 0, 0.3), { att: 1.6, rel: 1.2 });
+mo("quickHeadTurn", 1.6, P(H(0, 30, 0, 0.3), T(0, 5)), { att: 0.12, rel: 0.6, face: { eyeWideLeft: .3, eyeWideRight: .3 } });
 
-    const BLEND_DURATION = 0.45;
+/* ----- اليدان ----- */
+mo("openHands", 3, P(both(30, 35, 70), fing("l", FLAT, FLAT, FLAT, FLAT), fing("r", FLAT, FLAT, FLAT, FLAT)),
+  { osc: { "rFore.bend": [3, 0.8], "lFore.bend": [3, 0.8, 1] } });
+mo("pointForward", 2.8, P(arm("r", 75, 6, 25), POINT("r"), H(2)));
+mo("pointLeft", 2.8, P(arm("r", 14, 82, 15), POINT("r"), H(0, -10)));
+mo("pointRight", 2.8, P(arm("l", 14, 82, 15), POINT("l"), H(0, 10)));
+mo("pointUp", 2.8, P(arm("r", 150, 8, 12), POINT("r"), H(-8)));
+mo("pointDown", 2.8, P(arm("r", 38, 10, 18), { "rHand.fwd": 35 }, POINT("r"), H(9)));
+mo("precisionGesture", 2.8, P(arm("r", 35, 12, 95), fing("r", 50, 20, 30, 30), H(3)),
+  { face: { eyeSquintLeft: .25, eyeSquintRight: .25 }, osc: { "rHand.side": [3, 1.2] } });
+mo("countOne", 3, P(arm("r", 40, 20, 95), fing("r", FLAT, 60, 60, 60)));
+mo("countTwo", 3, P(arm("r", 40, 20, 95), fing("r", FLAT, FLAT, 60, 60)));
+mo("countThree", 3, P(arm("r", 40, 20, 95), fing("r", FLAT, FLAT, FLAT, 60)));
+mo("handsTogether", 3.5, P(both(38, -8, 100), fing("l", 30, 30, 30, 30), fing("r", 30, 30, 30, 30), H(4)), { att: 0.7 });
+mo("handToChest", 3, P(arm("l", 25, -25, 125), fing("l", FLAT, FLAT, FLAT, FLAT), H(6)), { att: 0.7 });
+mo("openOneHand", 2.8, P(arm("r", 32, 32, 70), fing("r", FLAT, FLAT, FLAT, FLAT)), { osc: { "rFore.bend": [6, 0.9] } });
+mo("bothHandsForward", 2.2, P(both(70, 8, 35), T(3)), { att: 0.25, rel: 0.4 });
+mo("handSweep", 2.6, P(arm("r", 50, 40, 35), fing("r", FLAT, FLAT, FLAT, FLAT)), { att: 0.5, osc: { "rArm.out": [40, 0.4] } });
+mo("stopGesture", 2.2, P(arm("r", 60, 10, 70, 40), fing("r", FLAT, FLAT, FLAT, FLAT)), { face: FACE.serious });
+mo("questionGesture", 2.6, P(both(40, 30, 95), H(0, 0, 6)), { face: FACE.brows, osc: { "rHand.fwd": [8, 1], "lHand.fwd": [8, 1, 1] } });
+mo("shoulderShrug", 2.4, P(both(18, 25, 85), sh(12), H(0, 0, 5)),
+  { face: { mouthFrownLeft: .3, mouthFrownRight: .3, browInnerUp: .4 } });
+mo("smallHandBeat", 2.4, arm("r", 15, 8, 45), { osc: { "rFore.bend": [10, 1.6], "rArm.fwd": [6, 1.6] } });
+mo("strongHandBeat", 0.9, P(arm("r", 45, 15, 70), T(3), H(3)), { att: 0.12, rel: 0.35 });
 
-    /*
-      أسماء العظام مطابقة لملف avatar.glb.
-    */
-    const BONE_NAMES = {
-      spine: "mixamorig:Spine",
-      spine1: "mixamorig:Spine1",
-      spine2: "mixamorig:Spine2",
+/* ----- الحركات الدرامية ----- */
+mo("surpriseReaction", 2.2, P(T(-3), H(-6), both(20, 25, 60), sh(6)), { att: 0.12, face: FACE.surprise });
+mo("shockReaction", 2.6, P(T(-9), H(-10), both(25, 30, 90), sh(10)), { att: 0.1, face: P(FACE.surprise, { jawOpen: .5 }) });
+mo("fearReaction", 3, P(T(-5), H(5), both(25, -5, 100), sh(5)), { att: 0.2, face: FACE.fear, osc: { "torso.roll": [1, 6] } });
+mo("concernReaction", 3, P(T(3), H(6), arm("r", 30, -5, 100)), { face: FACE.concern });
+mo("sadReaction", 3.5, P(T(6), H(14, 0, 0, 0.35), sh(-6), both(0, 0, 12)), { att: 0.9, rel: 0.9, face: FACE.sad });
+mo("angryReaction", 2.6, P(T(4), H(4), both(25, 8, 85), fing("l", FIST, FIST, FIST, FIST), fing("r", FIST, FIST, FIST, FIST)),
+  { att: 0.2, face: FACE.angry, osc: { "head.roll": [2, 4] } });
+mo("doubtReaction", 2.8, P(H(0, -6, 10), arm("r", 30, 15, 100)), { face: FACE.doubt });
+mo("suspenseReaction", 3.4, P(T(6), H(4), both(38, -8, 100)), { att: 1.2, face: P(FACE.serious, { eyeSquintLeft: .2, eyeSquintRight: .2 }) });
+mo("reliefReaction", 3, P(T(-3), H(-5), arm("r", 25, -15, 120), sh(-4)), { att: 0.7, face: FACE.relief, osc: { "torso.pitch": [1.5, 0.35] } });
+mo("confusionReaction", 3.4, P(H(0, 0, 6), arm("r", 30, 20, 85)), { face: FACE.confused, osc: { "head.yaw": [10, 0.8] } });
+mo("disbeliefReaction", 2.8, P(T(-6), H(-4, 0, -6), both(15, 30, 45)),
+  { att: 0.15, face: P(FACE.surprise, { mouthFrownLeft: .3, mouthFrownRight: .3 }), osc: { "head.yaw": [5, 2] } });
+mo("seriousReaction", 3, P(T(2), H(2)), { att: 0.7, face: FACE.serious, idleDamp: 0.6 });
+mo("emotionalPause", 2.6, P(T(1), H(5)), { att: 0.7, rel: 0.7, face: { browInnerUp: .25, mouthFrownLeft: .15, mouthFrownRight: .15 }, idleDamp: 0.85 });
+mo("revealReaction", 2.4, P(T(4), H(-3), arm("r", 50, 30, 55), fing("r", FLAT, FLAT, FLAT, FLAT)), { att: 0.3, face: P(FACE.brows, { eyeWideLeft: .3, eyeWideRight: .3 }) });
+mo("dangerReaction", 2.6, P(arm("r", 70, 12, 25), fing("r", FLAT, FLAT, FLAT, FLAT), T(3), H(0, -5)), { att: 0.2, face: P(FACE.serious, { eyeWideLeft: .3, eyeWideRight: .3 }) });
 
-      neck: "mixamorig:Neck",
-      head: "mixamorig:Head",
+/* ----- حركات الجسم ----- */
+mo("leanForward", 3.4, P(T(9), H(-2)), { att: 0.7, rel: 0.8 });
+mo("leanBack", 3, P(T(-7), H(2)), { att: 0.7, rel: 0.8 });
+mo("smallBodySway", 4, {}, { att: 0.8, rel: 0.8, osc: { "torso.roll": [2.5, 0.4], "torso.yaw": [2, 0.4, 1.5], "head.roll": [-1.5, 0.4] } });
+mo("forwardEmphasis", 1.8, P(T(8), H(3), both(30, 6, 50)), { att: 0.25, rel: 0.5 });
+mo("backwardReaction", 2, P(T(-8), H(-5), sh(8)), { att: 0.12, rel: 0.6 });
+mo("shoulderRise", 1.8, sh(12));
+mo("shoulderDrop", 2.6, P(sh(-8), T(3), H(4)));
+mo("chestOpen", 3.5, P(T(-4), H(-3), arm("l", 0, 18, 15), arm("r", 0, 18, 15), sh(-3)), { att: 0.8 });
+mo("closedPosture", 3.5, P(T(6), both(10, -8, 40), sh(4)), { att: 0.8 });
+mo("confidentPosture", 4, P(T(-2), H(-2), both(5, 15, 18)), { att: 0.8 });
+mo("tiredPosture", 4, P(T(8), H(10), sh(-7), both(0, 0, 6)), { att: 1, rel: 1, face: { eyeBlinkLeft: .25, eyeBlinkRight: .25, mouthFrownLeft: .15, mouthFrownRight: .15 }, osc: { "torso.pitch": [1, 0.25] } });
+mo("thinkingPosture", 5, P(H(7, 0, 7), arm("r", 30, -10, 115), arm("l", 20, -15, 95), fing("r", 40, 40, 40, 40)), { att: 0.9, rel: 0.9, face: FACE.serious });
 
-      leftShoulder: "mixamorig:LeftShoulder",
-      leftArm: "mixamorig:LeftArm",
-      leftForeArm: "mixamorig:LeftForeArm",
-      leftHand: "mixamorig:LeftHand",
+/* ----- القلم (يظهر القلم تلقائياً عند أول حركة قلم) ----- */
+const HOLD = fing("r", 35, 40, 40, 40);
+mo("holdPen", 2.6, P(arm("r", 30, 10, 100), HOLD, H(2)), { pen: true });
+mo("pointWithPen", 2.6, P(arm("r", 70, 8, 25), HOLD), { pen: true });
+mo("tapPen", 3, P(arm("r", 28, 8, 100), HOLD, H(5, 0, 4)), { pen: true, osc: { "rHand.fwd": [8, 3.2], "rFore.bend": [3, 3.2] } });
+mo("rotatePen", 3, P(arm("r", 30, 10, 100), HOLD), { pen: true, osc: { "rHand.twist": [25, 1.4], "rFore.twist": [10, 1.4], "rIdx.curl": [10, 2.8] } });
+mo("raisePen", 2.2, P(arm("r", 55, 12, 80), HOLD, H(-2)), { pen: true });
+mo("lowerPen", 2, P(arm("r", 28, 8, 95), HOLD), { pen: true });
+mo("writeWithPen", 3.5, P(arm("r", 30, -8, 105), arm("l", 25, -10, 95), HOLD, H(8)), { pen: true, osc: { "rHand.side": [10, 2.2], "rHand.fwd": [6, 3.1] } });
+mo("penPause", 1.8, P(arm("r", 35, 8, 100), HOLD), { pen: true, face: FACE.serious, idleDamp: 0.8 });
 
-      rightShoulder: "mixamorig:RightShoulder",
-      rightArm: "mixamorig:RightArm",
-      rightForeArm: "mixamorig:RightForeArm",
-      rightHand: "mixamorig:RightHand",
+/* ----- الوجه ----- */
+mo("blink", 0.28, {}, { att: 0.09, rel: 0.12, grp: "B", face: FACE.blink });
+mo("longBlink", 0.8, {}, { att: 0.2, rel: 0.3, grp: "B", face: FACE.blink });
+faceMo("eyebrowRaise", FACE.brows, 1.6);
+faceMo("eyebrowFrown", FACE.frown, 2);
+mo("mouthTalk", 3, {}, { lipGain: 1.5, grp: "M" });
+faceMo("mouthSmile", FACE.smile, 2.5);
+faceMo("seriousFace", FACE.serious);
+faceMo("sadFace", FACE.sad);
+faceMo("angryFace", FACE.angry);
+faceMo("fearFace", FACE.fear);
+faceMo("surpriseFace", FACE.surprise);
+faceMo("doubtFace", FACE.doubt);
+faceMo("confusedFace", FACE.confused);
+faceMo("reliefFace", FACE.relief);
 
-      leftEye: "LeftEye",
-      rightEye: "RightEye"
+/* أسماء بديلة: "Hand To Chest" و "handToChest" و "hand_to_chest" كلها تعمل */
+const ALIAS = {};
+for (const k of Object.keys(M)) ALIAS[k.toLowerCase()] = k;
+ALIAS.neutralidle = "neutralIdle"; ALIAS.lean = "leanForward";
+const resolveName = (n) => ALIAS[String(n || "").toLowerCase().replace(/[^a-z0-9]/g, "")];
+
+/* ============================ محرك الحركة ============================ */
+const FADE = 0.35;
+let active = [];
+let penVisible = false;
+let volSm = 0, volAvg = 0;
+
+const grpOfKey = (k) => {
+  const g = k.split(".")[0];
+  if (g === "torso") return "T";
+  if (g === "neck" || g === "head") return "H";
+  return g[0] === "l" ? "L" : "R";
+};
+const chOf = (k) => k.split(".")[1];
+
+function groupsOf(m) {
+  const s = new Set();
+  for (const k of Object.keys(m.pose)) s.add(grpOfKey(k));
+  for (const k of Object.keys(m.osc)) s.add(grpOfKey(k));
+  if (Object.keys(m.face).length || m.grp) s.add(m.grp || "F");
+  return s;
+}
+
+function envelope(m, lt) {
+  if (m.loop) return 1;
+  const a = Math.min(m.att, m.dur * 0.45), r = Math.min(m.rel, m.dur * 0.45);
+  if (lt < a) return ss(lt / a);
+  if (lt > m.dur - r) return ss((m.dur - lt) / r);
+  return 1;
+}
+const gw = (i, g, t) => (i.fade[g] == null ? 1 : 1 - ss((t - i.fade[g]) / FADE));
+
+function startMotion(name, t, ov = {}) {
+  const id = M[name] ? name : resolveName(name);
+  const base = M[id];
+  if (!base) { console.warn("Unknown motion:", name); return; }
+  const m = ov.dur ? { ...base, dur: ov.dur } : base;
+
+  if (m.clearAll) {
+    for (const i of active) if (i.m.prio >= 0) for (const g of i.groups) if (i.fade[g] == null) i.fade[g] = t;
+    auto.ambient = null;
+    return;
+  }
+  const groups = groupsOf(m);
+  for (const i of active) {
+    if (i.m.prio !== m.prio || i.m.prio < 0) continue;   // الحركات تتبادل الإزاحة مع نفس النوع فقط
+    for (const g of groups) if (i.groups.has(g) && i.fade[g] == null) i.fade[g] = t;
+  }
+  if (m.pen) penVisible = true;
+  active.push({ m, start: t, fade: {}, groups });
+}
+
+function alive(i, t) {
+  if (i.m.prio < 0) return true;
+  if (!i.m.loop && t - i.start > i.m.dur) return false;
+  for (const g of i.groups) if (i.fade[g] == null || t - i.fade[g] < FADE) return true;
+  return false;
+}
+
+function evaluate(t) {
+  active = active.filter((i) => alive(i, t));
+
+  const busy = {};
+  let idleScale = 1;
+  for (const i of active) {
+    const e = envelope(i.m, t - i.start);
+    if (i.m.idleDamp) idleScale *= 1 - i.m.idleDamp * e;
+    if (i.m.prio < 1) continue;
+    for (const g of i.groups) busy[g] = Math.max(busy[g] || 0, gw(i, g, t) * e);
+  }
+
+  const pose = {}, face = {};
+  let lipGain = 1;
+  const volK = clamp(0.4 + volSm * 1.3, 0.4, 1.5);
+
+  for (const i of active) {
+    const m = i.m, lt = t - i.start, e = envelope(m, lt);
+    const add = (k, v, isOsc) => {
+      const g = grpOfKey(k);
+      let w = gw(i, g, t) * e;
+      if (m.prio <= 0) w *= 1 - (busy[g] || 0);
+      if (m.prio < 0) w *= idleScale;
+      if (isOsc && m.vol) w *= volK;
+      pose[k] = (pose[k] || 0) + v * w;
     };
+    for (const k in m.pose) add(k, m.pose[k], false);
+    for (const k in m.osc) { const [a, f, ph = 0] = m.osc[k]; add(k, a * Math.sin(TAU * f * lt + ph), true); }
 
-    /*
-      كل إطار حركة بهذا الشكل:
+    const fw = gw(i, m.grp || "F", t) * e;
+    for (const n in m.face) face[n] = Math.min(1, (face[n] || 0) + m.face[n] * fw);
+    if (m.lipGain) lipGain *= 1 + (m.lipGain - 1) * fw;
+  }
 
-      [الزمن بالثواني، [دوران X، دوران Y، دوران Z]]
+  for (const s of ["l", "r"]) for (const f of ["Idx", "Mid", "Rng", "Pnk"]) {
+    const k = `${s}${f}.curl`;
+    pose[k] = (pose[k] || 0) + REST_CURL;
+  }
+  return { pose, face, lipGain };
+}
 
-      جميع الزوايا بالدرجات.
-    */
-    const MOTIONS = {
-      idle: {
-        duration: 5,
+function resetAllBones() {
+  for (const [bone, q] of restQ) bone.quaternion.copy(q);
+}
 
-        frames: {
-          spine2: [
-            [0.0, [0, 0, 0]],
-            [1.25, [0, 0, 1]],
-            [2.5, [0, 0, 0]],
-            [3.75, [0, 0, -0.8]],
-            [5.0, [0, 0, 0]]
-          ],
-
-          neck: [
-            [0.0, [0, 0, 0]],
-            [1.25, [0, 0, -0.2]],
-            [2.5, [0, 0, 0]],
-            [3.75, [0, 0, 0.2]],
-            [5.0, [0, 0, 0]]
-          ],
-
-          head: [
-            [0.0, [0, 0, 0]],
-            [1.25, [0, 0, 0.3]],
-            [2.5, [0, 0, 0]],
-            [3.75, [0, 0, -0.3]],
-            [5.0, [0, 0, 0]]
-          ]
-        }
-      },
-
-      explain: {
-        duration: 4,
-
-        frames: {
-          leftArm: [
-            [0.0, [0, 0, 0]],
-            [0.7, [0, -7, -5]],
-            [1.8, [0, -7, -5]],
-            [2.8, [0, 0, 0]],
-            [4.0, [0, 0, 0]]
-          ],
-
-          leftForeArm: [
-            [0.0, [0, 0, 0]],
-            [0.7, [0, 14, 0]],
-            [1.8, [0, 14, 0]],
-            [2.8, [0, 0, 0]],
-            [4.0, [0, 0, 0]]
-          ],
-
-          rightArm: [
-            [0.0, [0, 0, 0]],
-            [1.0, [0, 8, 5]],
-            [2.0, [0, 8, 5]],
-            [3.0, [0, 0, 0]],
-            [4.0, [0, 0, 0]]
-          ],
-
-          rightForeArm: [
-            [0.0, [0, 0, 0]],
-            [1.0, [0, -15, 0]],
-            [2.0, [0, -15, 0]],
-            [3.0, [0, 0, 0]],
-            [4.0, [0, 0, 0]]
-          ],
-
-          head: [
-            [0.0, [0, 0, 0]],
-            [1.2, [0, 0, 2]],
-            [2.2, [0, 0, -2]],
-            [3.3, [0, 0, 1]],
-            [4.0, [0, 0, 0]]
-          ]
-        }
-      },
-
-      point: {
-        duration: 3.2,
-
-        frames: {
-          rightArm: [
-            [0.0, [0, 0, 0]],
-            [0.65, [0, -28, 18]],
-            [1.8, [0, -28, 18]],
-            [2.7, [0, 0, 0]],
-            [3.2, [0, 0, 0]]
-          ],
-
-          rightForeArm: [
-            [0.0, [0, 0, 0]],
-            [0.65, [0, -42, 0]],
-            [1.8, [0, -42, 0]],
-            [2.7, [0, 0, 0]],
-            [3.2, [0, 0, 0]]
-          ],
-
-          rightHand: [
-            [0.0, [0, 0, 0]],
-            [0.65, [0, 0, 10]],
-            [1.8, [0, 0, 10]],
-            [2.7, [0, 0, 0]],
-            [3.2, [0, 0, 0]]
-          ],
-
-          head: [
-            [0.0, [0, 0, 0]],
-            [0.7, [0, -2, 3]],
-            [1.8, [0, -2, 3]],
-            [2.7, [0, 0, 0]],
-            [3.2, [0, 0, 0]]
-          ]
-        }
-      },
-
-      think: {
-        duration: 4.2,
-
-        frames: {
-          head: [
-            [0.0, [0, 0, 0]],
-            [0.7, [-10, 0, 8]],
-            [2.8, [-10, 0, 8]],
-            [3.8, [0, 0, 0]],
-            [4.2, [0, 0, 0]]
-          ],
-
-          neck: [
-            [0.0, [0, 0, 0]],
-            [0.7, [-3, 0, 3]],
-            [2.8, [-3, 0, 3]],
-            [3.8, [0, 0, 0]],
-            [4.2, [0, 0, 0]]
-          ],
-
-          spine2: [
-            [0.0, [0, 0, 0]],
-            [0.7, [2, 0, 0]],
-            [2.8, [2, 0, 0]],
-            [3.8, [0, 0, 0]],
-            [4.2, [0, 0, 0]]
-          ]
-        }
-      },
-
-      leanForward: {
-        duration: 3.4,
-
-        frames: {
-          spine: [
-            [0.0, [0, 0, 0]],
-            [0.7, [-3, 0, 0]],
-            [1.8, [-3, 0, 0]],
-            [2.8, [0, 0, 0]],
-            [3.4, [0, 0, 0]]
-          ],
-
-          spine1: [
-            [0.0, [0, 0, 0]],
-            [0.7, [-4, 0, 0]],
-            [1.8, [-4, 0, 0]],
-            [2.8, [0, 0, 0]],
-            [3.4, [0, 0, 0]]
-          ],
-
-          spine2: [
-            [0.0, [0, 0, 0]],
-            [0.7, [-5, 0, 0]],
-            [1.8, [-5, 0, 0]],
-            [2.8, [0, 0, 0]],
-            [3.4, [0, 0, 0]]
-          ],
-
-          neck: [
-            [0.0, [0, 0, 0]],
-            [0.7, [1, 0, 0]],
-            [1.8, [1, 0, 0]],
-            [2.8, [0, 0, 0]],
-            [3.4, [0, 0, 0]]
-          ]
-        }
-      },
-
-      emphasis: {
-        duration: 3,
-
-        frames: {
-          spine2: [
-            [0.0, [0, 0, 0]],
-            [0.65, [-4, 0, 0]],
-            [1.6, [-4, 0, 0]],
-            [2.5, [0, 0, 0]],
-            [3.0, [0, 0, 0]]
-          ],
-
-          rightArm: [
-            [0.0, [0, 0, 0]],
-            [0.65, [0, -12, 10]],
-            [1.6, [0, -12, 10]],
-            [2.5, [0, 0, 0]],
-            [3.0, [0, 0, 0]]
-          ],
-
-          rightForeArm: [
-            [0.0, [0, 0, 0]],
-            [0.65, [0, -25, 0]],
-            [1.6, [0, -25, 0]],
-            [2.5, [0, 0, 0]],
-            [3.0, [0, 0, 0]]
-          ],
-
-          head: [
-            [0.0, [0, 0, 0]],
-            [0.65, [0, 0, -2]],
-            [1.6, [0, 0, -2]],
-            [2.5, [0, 0, 0]],
-            [3.0, [0, 0, 0]]
-          ]
-        }
-      }
-    };
-
-    function addStudioLights() {
-      const keyLight = new THREE.DirectionalLight(
-        0xfff5e6,
-        2.4
-      );
-
-      keyLight.position.set(1.8, 2.5, 3.0);
-      scene.add(keyLight);
-
-      const fillLight = new THREE.DirectionalLight(
-        0xdbeafe,
-        1.0
-      );
-
-      fillLight.position.set(-2.2, 1.5, 2.0);
-      scene.add(fillLight);
-
-      const rimLight = new THREE.DirectionalLight(
-        0x38bdf8,
-        2.2
-      );
-
-      rimLight.position.set(0, 2.2, -2.5);
-      scene.add(rimLight);
-
-      const ambientLight = new THREE.AmbientLight(
-        0xffffff,
-        0.65
-      );
-
-      scene.add(ambientLight);
+const _q = new Q();
+function applyPose(pose) {
+  const entries = Object.entries(pose)
+    .filter(([, v]) => Math.abs(v) > 1e-4)
+    .sort((a, b) => CH_ORDER.indexOf(chOf(a[0])) - CH_ORDER.indexOf(chOf(b[0])));
+  const deltas = new Map();
+  for (const [key, val] of entries) {
+    for (const r of getRig(key)) {
+      let q = deltas.get(r.bone);
+      if (!q) { q = new Q(); deltas.set(r.bone, q); }
+      q.multiply(_q.setFromAxisAngle(r.axis, THREE.MathUtils.degToRad(val * r.w)));
     }
+  }
+  for (const [bone, q] of deltas) bone.quaternion.copy(restQ.get(bone)).multiply(q);
+}
 
-    function registerModelObjects() {
-      bones.clear();
-      initialBoneRotations.clear();
-      morphMeshes.length = 0;
+function updateFace(vol, faceMap, lipGain) {
+  const v = clamp(Number(vol) || 0, 0, 1);
+  const out = {
+    jawOpen: clamp(v * 0.62 * lipGain, 0, 1),
+    mouthFunnel: v * 0.16 * lipGain,
+    mouthSmileLeft: 0.12 + v * 0.1,
+    mouthSmileRight: 0.12 + v * 0.1,
+    browInnerUp: v * 0.35,
+    browOuterUpLeft: 0.2,
+    browOuterUpRight: 0.2
+  };
+  for (const n in faceMap) out[n] = n === "jawOpen" ? Math.max(out[n] || 0, faceMap[n]) : clamp((out[n] || 0) + faceMap[n], 0, 1);
+  for (const n in out) touchedMorphs.add(n);
+  for (const n of touchedMorphs) setMorph(n, out[n] || 0);
+}
 
-      model.traverse((object) => {
-        if (object.isBone) {
-          bones.set(object.name, object);
+/* ============================ القلم ============================ */
+function createPen() {
+  const hand = boneMap.get("righthand"), mid = boneMap.get("righthandmiddle1");
+  if (!hand) return;
+  const ws = hand.getWorldScale(new V3()).x || 1;
+  const len = (modelHeight * 0.09) / ws, rad = (modelHeight * 0.0042) / ws;
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad, len, 16),
+    new THREE.MeshStandardMaterial({ color: 0x1e40af, roughness: 0.35, metalness: 0.3 }));
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(rad, len * 0.14, 16),
+    new THREE.MeshStandardMaterial({ color: 0xd1d5db, metalness: 0.8, roughness: 0.3 }));
+  tip.position.y = len * 0.57;
+  g.add(body, tip);
+  const hw = hand.getWorldPosition(new V3());
+  const centerW = mid ? hw.clone().lerp(mid.getWorldPosition(new V3()), 0.6) : hw;
+  g.position.copy(hand.worldToLocal(centerW));
+  const axis = calibrate(hand, new V3(0, 0, 1));
+  if (axis) g.quaternion.setFromUnitVectors(new V3(0, 1, 0), axis);
+  g.visible = false;
+  hand.add(g);
+  pen = g;
+}
+window.setPenVisible = (v) => { penVisible = !!v; };
 
-          initialBoneRotations.set(
-            object.name,
-            object.quaternion.clone()
-          );
-        }
+/* ============================ المُجدوِل (Timeline + وضع تلقائي) ============================ */
+let timeline = null, tlIndex = 0, totalDuration = 0;
+window.setTimeline = (tl) => {
+  timeline = Array.isArray(tl) && tl.length ? tl.slice().sort((a, b) => a.t - b.t) : null;
+  tlIndex = 0;
+};
+window.setTotalDuration = (d) => { totalDuration = Number(d) || 0; };
+window.listMotions = () => Object.keys(M);
 
-        if (
-          object.isMesh &&
-          object.morphTargetDictionary &&
-          object.morphTargetInfluences
-        ) {
-          morphMeshes.push(object);
-        }
-      });
+function rngFactory(seed) {
+  return () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rng = rngFactory(20260101);
+const pick = (a) => a[Math.floor(rng() * a.length)];
+
+const auto = {
+  ambient: null, ambientSince: -9, greeted: false, farewelled: false, silence: 0,
+  nextGesture: 4.5, nextHead: 6, nextExpr: 9, nextBlink: 1.5, lastBeat: -9, lastPause: -9
+};
+const CALM_POOL = ["openHands", "explain", "openOneHand", "smallHandBeat", "handsTogether", "precisionGesture",
+  "handSweep", "pointForward", "bothHandsForward", "smallBodySway", "leanForward", "chestOpen"];
+const ENERGY_POOL = ["strongHandBeat", "forwardEmphasis", "emphasis", "bothHandsForward", "pointForward",
+  "revealReaction", "leanForward", "handSweep", "confidentPosture"];
+const PEN_POOL = ["holdPen", "tapPen", "rotatePen", "pointWithPen", "writeWithPen", "raisePen", "lowerPen"];
+const HEAD_POOL = ["nodYes", "headTiltLeft", "headTiltRight", "lookLeft", "lookRight", "lookAtCamera", "lookUp"];
+const EXPR_POOL = ["eyebrowRaise", "mouthSmile", "seriousFace", "eyebrowFrown"];
+
+function runScheduler(t, dt, vol) {
+  if (!active.length) startMotion("idle", 0);
+
+  /* رمش تلقائي */
+  if (t >= auto.nextBlink) {
+    startMotion(rng() < 0.12 ? "longBlink" : "blink", t);
+    auto.nextBlink = t + 2.2 + rng() * 3.2;
+  }
+
+  /* الجدول الزمني اليدوي (timeline.json) */
+  if (timeline) {
+    while (tlIndex < timeline.length && timeline[tlIndex].t <= t) {
+      const e = timeline[tlIndex++];
+      startMotion(e.m || e.motion, Math.max(t, e.t), e);
     }
-
-    function findBone(shortName) {
-      const fullName = BONE_NAMES[shortName];
-
-      if (!fullName) {
-        return null;
-      }
-
-      return bones.get(fullName) || null;
-    }
-
-    function findMorphKey(mesh, wantedName) {
-      if (!mesh.morphTargetDictionary) {
-        return null;
-      }
-
-      const wanted = wantedName
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, "");
-
-      const names = Object.keys(
-        mesh.morphTargetDictionary
-      );
-
-      for (const name of names) {
-        const normalized = name
-          .toLowerCase()
-          .replace(/[^a-z0-9]/g, "");
-
-        if (
-          normalized === wanted ||
-          normalized.includes(wanted) ||
-          wanted.includes(normalized)
-        ) {
-          return name;
-        }
-      }
-
-      return null;
-    }
-
-    function setMorph(name, value) {
-      const safeValue = THREE.MathUtils.clamp(
-        Number(value) || 0,
-        0,
-        1
-      );
-
-      for (const mesh of morphMeshes) {
-        const key = findMorphKey(mesh, name);
-
-        if (!key) {
-          continue;
-        }
-
-        const index =
-          mesh.morphTargetDictionary[key];
-
-        mesh.morphTargetInfluences[index] =
-          safeValue;
-      }
-    }
-
-    function resetAllBones() {
-      for (const [name, bone] of bones) {
-        const initial =
-          initialBoneRotations.get(name);
-
-        if (initial) {
-          bone.quaternion.copy(initial);
-        }
-      }
-    }
-
-    function interpolateFrames(frames, time) {
-      if (!frames || frames.length === 0) {
-        return [0, 0, 0];
-      }
-
-      if (time <= frames[0][0]) {
-        return frames[0][1].slice();
-      }
-
-      const last =
-        frames[frames.length - 1];
-
-      if (time >= last[0]) {
-        return last[1].slice();
-      }
-
-      for (let i = 0; i < frames.length - 1; i++) {
-        const current = frames[i];
-        const next = frames[i + 1];
-
-        if (
-          time >= current[0] &&
-          time <= next[0]
-        ) {
-          const duration =
-            next[0] - current[0];
-
-          let progress =
-            (time - current[0]) /
-            duration;
-
-          progress = THREE.MathUtils.smoothstep(
-            progress,
-            0,
-            1
-          );
-
-          return [
-            THREE.MathUtils.lerp(
-              current[1][0],
-              next[1][0],
-              progress
-            ),
-
-            THREE.MathUtils.lerp(
-              current[1][1],
-              next[1][1],
-              progress
-            ),
-
-            THREE.MathUtils.lerp(
-              current[1][2],
-              next[1][2],
-              progress
-            )
-          ];
-        }
-      }
-
-      return [0, 0, 0];
-    }
-
-    function getMotionPose(
-      motionName,
-      localTime,
-      intensity
-    ) {
-      const motion = MOTIONS[motionName];
-      const pose = new Map();
-
-      if (!motion) {
-        return pose;
-      }
-
-      let time =
-        localTime % motion.duration;
-
-      if (time < 0) {
-        time += motion.duration;
-      }
-
-      for (const [
-        shortBoneName,
-        frames
-      ] of Object.entries(motion.frames)) {
-        const rotation =
-          interpolateFrames(frames, time);
-
-        pose.set(
-          shortBoneName,
-          rotation.map((value) => {
-            return value * intensity;
-          })
-        );
-      }
-
-      return pose;
-    }
-
-    function applyBlendedMotion(
-      timeSec,
-      intensity = 1
-    ) {
-      if (!modelReady) {
-        return;
-      }
-
-      resetAllBones();
-
-      const currentPose =
-        getMotionPose(
-          currentMotion,
-          timeSec - currentMotionStart,
-          intensity
-        );
-
-      const previousPose =
-        getMotionPose(
-          previousMotion,
-          timeSec - previousMotionStart,
-          intensity
-        );
-
-      let blend =
-        (timeSec - blendStartTime) /
-        BLEND_DURATION;
-
-      blend = THREE.MathUtils.clamp(
-        blend,
-        0,
-        1
-      );
-
-      blend = THREE.MathUtils.smoothstep(
-        blend,
-        0,
-        1
-      );
-
-      const allBones = new Set([
-        ...previousPose.keys(),
-        ...currentPose.keys()
-      ]);
-
-      for (const shortBoneName of allBones) {
-        const bone =
-          findBone(shortBoneName);
-
-        if (!bone) {
-          continue;
-        }
-
-        const from =
-          previousPose.get(
-            shortBoneName
-          ) || [0, 0, 0];
-
-        const to =
-          currentPose.get(
-            shortBoneName
-          ) || [0, 0, 0];
-
-        const x = THREE.MathUtils.degToRad(
-          THREE.MathUtils.lerp(
-            from[0],
-            to[0],
-            blend
-          )
-        );
-
-        const y = THREE.MathUtils.degToRad(
-          THREE.MathUtils.lerp(
-            from[1],
-            to[1],
-            blend
-          )
-        );
-
-        const z = THREE.MathUtils.degToRad(
-          THREE.MathUtils.lerp(
-            from[2],
-            to[2],
-            blend
-          )
-        );
-
-        const deltaQuaternion =
-          new THREE.Quaternion().setFromEuler(
-            new THREE.Euler(
-              x,
-              y,
-              z,
-              "XYZ"
-            )
-          );
-
-        const initial =
-          initialBoneRotations.get(
-            bone.name
-          );
-
-        if (initial) {
-          bone.quaternion
-            .copy(initial)
-            .multiply(deltaQuaternion);
-        }
-      }
-    }
-
-    function changeMotion(
-      nextMotion,
-      timeSec
-    ) {
-      if (!MOTIONS[nextMotion]) {
-        return;
-      }
-
-      if (nextMotion === currentMotion) {
-        return;
-      }
-
-      previousMotion = currentMotion;
-      previousMotionStart =
-        currentMotionStart;
-
-      currentMotion = nextMotion;
-      currentMotionStart = timeSec;
-
-      blendStartTime = timeSec;
-    }
-
-    function chooseAutomaticMotion(timeSec) {
-      const cycle =
-        timeSec % 16;
-
-      if (cycle < 5) {
-        return "explain";
-      }
-
-      if (cycle < 8.5) {
-        return "point";
-      }
-
-      if (cycle < 12.5) {
-        return "think";
-      }
-
-      return "emphasis";
-    }
-
-    function calculateCamera() {
-      if (!model) {
-        return;
-      }
-
-      const box =
-        new THREE.Box3().setFromObject(model);
-
-      const size =
-        box.getSize(new THREE.Vector3());
-
-      modelCenter =
-        box.getCenter(new THREE.Vector3());
-
-      modelHeight =
-        Math.max(size.y, 0.1);
-
-      cameraBaseY =
-        box.min.y + modelHeight * 0.68;
-
-      cameraBaseDistance =
-        modelHeight * 1.35;
-
-      /*
-        نقطة النظر ثابتة بين setupCamera
-        و updateYouTubeCamera.
-      */
-      cameraTargetY =
-        box.min.y + modelHeight * 0.62;
-
-      camera.position.set(
-        modelCenter.x,
-        cameraBaseY,
-        modelCenter.z + cameraBaseDistance
-      );
-
-      camera.lookAt(
-        modelCenter.x,
-        cameraTargetY,
-        modelCenter.z
-      );
-    }
-
-    function updateYouTubeCamera(timeSec) {
-      if (!model) {
-        return;
-      }
-
-      const interval = 12;
-      const shotIndex =
-        Math.floor(timeSec / interval) % 4;
-
-      const progress =
-        (timeSec % interval) / interval;
-
-      const zoom =
-        progress * modelHeight * 0.08;
-
-      let angle = 0;
-      let distance = cameraBaseDistance;
-      let height = cameraBaseY;
-
-      if (shotIndex === 0) {
-        angle = 0;
-        distance =
-          cameraBaseDistance - zoom;
-      }
-
-      if (shotIndex === 1) {
-        angle = 0.38;
-        distance =
-          cameraBaseDistance * 0.94 - zoom;
-        height =
-          cameraBaseY + modelHeight * 0.015;
-      }
-
-      if (shotIndex === 2) {
-        angle = -0.38;
-        distance =
-          cameraBaseDistance * 0.94 - zoom;
-        height =
-          cameraBaseY + modelHeight * 0.015;
-      }
-
-      if (shotIndex === 3) {
-        angle = 0;
-        distance =
-          cameraBaseDistance * 0.78 -
-          zoom * 0.5;
-        height =
-          cameraBaseY + modelHeight * 0.04;
-      }
-
-      camera.position.set(
-        modelCenter.x +
-          Math.sin(angle) * distance,
-
-        height,
-
-        modelCenter.z +
-          Math.cos(angle) * distance
-      );
-
-      camera.lookAt(
-        modelCenter.x,
-        cameraTargetY,
-        modelCenter.z
-      );
-    }
-
-    function updateFace(
-      timeSec,
-      volume
-    ) {
-      const safeVolume =
-        THREE.MathUtils.clamp(
-          Number(volume) || 0,
-          0,
-          1
-        );
-
-      /*
-        تعمل هذه الأسماء إذا كانت موجودة
-        داخل Morph Targets.
-      */
-      setMorph(
-        "jawOpen",
-        safeVolume * 0.62
-      );
-
-      setMorph(
-        "mouthFunnel",
-        safeVolume * 0.16
-      );
-
-      setMorph(
-        "mouthSmileLeft",
-        0.12 + safeVolume * 0.1
-      );
-
-      setMorph(
-        "mouthSmileRight",
-        0.12 + safeVolume * 0.1
-      );
-
-      setMorph(
-        "browInnerUp",
-        safeVolume * 0.35
-      );
-
-      setMorph(
-        "browOuterUpLeft",
-        0.2
-      );
-
-      setMorph(
-        "browOuterUpRight",
-        0.2
-      );
-
-      const blinkCycle =
-        timeSec % 3.5;
-
-      let blink = 0;
-
-      if (
-        blinkCycle > 3.3 &&
-        blinkCycle < 3.45
-      ) {
-        blink =
-          Math.sin(
-            ((blinkCycle - 3.3) / 0.15) *
-            Math.PI
-          );
-      }
-
-      setMorph(
-        "eyeBlinkLeft",
-        blink
-      );
-
-      setMorph(
-        "eyeBlinkRight",
-        blink
-      );
-    }
-
-    /*
-      هذه هي الدالة التي يستدعيها render.js.
-    */
-    window.renderFrame = function (
-      timeSec = 0,
-      deltaSec = 0,
-      volume = 0
-    ) {
-      if (!modelReady) {
-        renderer.render(scene, camera);
-
-        return renderer.domElement
-          .toDataURL("image/png")
-          .split(",")[1];
-      }
-
-      const nextMotion =
-        chooseAutomaticMotion(timeSec);
-
-      changeMotion(
-        nextMotion,
-        timeSec
-      );
-
-      applyBlendedMotion(
-        timeSec,
-        1
-      );
-
-      updateFace(
-        timeSec,
-        volume
-      );
-
-      updateYouTubeCamera(
-        timeSec
-      );
-
-      renderer.render(
-        scene,
-        camera
-      );
-
-      return renderer.domElement
-        .toDataURL("image/png")
-        .split(",")[1];
-    };
-
-    async function init() {
-      addStudioLights();
-
-      const gltf =
-        await loader.loadAsync(
-          MODEL_FILE
-        );
-
-      model = gltf.scene;
-
-      scene.add(model);
-
-      registerModelObjects();
-      calculateCamera();
-
-      modelReady = true;
-      window.isModelReady = true;
-
-      renderer.render(scene, camera);
-    }
-
-    /*
-      render.js يمكنه انتظار هذا الوعد
-      قبل بدء أخذ الإطارات.
-    */
-    window.readyPromise = init()
-      .catch((error) => {
-        console.error(
-          "MODEL_INIT_ERROR:",
-          error
-        );
-
-        throw error;
-      });
-
-    /*
-      لا توجد هنا requestAnimationFrame.
-      GitHub Actions هو الذي يستدعي renderFrame
-      يدوياً لكل إطار.
-    */
-
-    window.addEventListener(
-      "resize",
-      () => {
-        camera.aspect =
-          window.innerWidth /
-          window.innerHeight;
-
-        camera.updateProjectionMatrix();
-
-        renderer.setSize(
-          window.innerWidth,
-          window.innerHeight,
-          false
-        );
-      }
-    );
-  </script>
+  }
+
+  /* حركة الكلام المحيطة حسب شدة الصوت */
+  auto.silence = vol < VOL.silence ? auto.silence + dt : 0;
+  if (auto.farewelled) return;
+  const want = auto.silence > 0.5 ? "neutralIdle"
+    : volAvg > VOL.fast ? "fastTalkGesture" : volAvg > VOL.talk ? "talkGesture" : "slowTalkGesture";
+  if (want !== auto.ambient && t - auto.ambientSince > 1.5) {
+    auto.ambient = want; auto.ambientSince = t;
+    startMotion(want, t);
+  }
+  if (timeline) return;     // مع timeline.json لا تُضاف حركات عشوائية
+
+  if (!auto.greeted) { auto.greeted = true; startMotion("greeting", t); return; }
+  if (totalDuration && totalDuration - t < 3.8) { auto.farewelled = true; startMotion("farewell", t); return; }
+
+  if (auto.silence > 0.9 && t - auto.lastPause > 6) {
+    auto.lastPause = t; startMotion(pick(["emotionalPause", "thinkingPosture"]), t);
+  }
+  if (vol > volAvg * 1.9 && vol > VOL.spike && t - auto.lastBeat > 1.6) {
+    auto.lastBeat = t; startMotion(pick(["strongHandBeat", "forwardEmphasis", "emphasis"]), t);
+  }
+  if (t >= auto.nextGesture && auto.silence < 0.5) {
+    const pool = USE_PEN && rng() < 0.4 ? PEN_POOL : volAvg > VOL.fast ? ENERGY_POOL : CALM_POOL;
+    startMotion(pick(pool), t);
+    auto.nextGesture = t + 3.5 + rng() * 3;
+  }
+  if (t >= auto.nextHead) { startMotion(pick(HEAD_POOL), t); auto.nextHead = t + 2.5 + rng() * 3.5; }
+  if (t >= auto.nextExpr) { startMotion(pick(EXPR_POOL), t); auto.nextExpr = t + 6 + rng() * 6; }
+}
+
+/* ============================ الكاميرا والإضاءة ============================ */
+function addStudioLights() {
+  const add = (c, i, x, y, z) => { const l = new THREE.DirectionalLight(c, i); l.position.set(x, y, z); scene.add(l); };
+  add(0xfff5e6, 2.4, 1.8, 2.5, 3.0);
+  add(0xdbeafe, 1.0, -2.2, 1.5, 2.0);
+  add(0x38bdf8, 2.2, 0, 2.2, -2.5);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.65));
+}
+
+function calculateCamera() {
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const size = box.getSize(new V3());
+  modelCenter = box.getCenter(new V3());
+  modelHeight = Math.max(size.y, 0.1);
+  cameraBaseY = box.min.y + modelHeight * 0.68;
+  cameraBaseDistance = modelHeight * 1.35;
+  cameraTargetY = box.min.y + modelHeight * 0.62;
+  camera.position.set(modelCenter.x, cameraBaseY, modelCenter.z + cameraBaseDistance);
+  camera.lookAt(modelCenter.x, cameraTargetY, modelCenter.z);
+}
+
+function updateYouTubeCamera(timeSec) {
+  const interval = 12;
+  const shot = Math.floor(timeSec / interval) % 4;
+  const zoom = ((timeSec % interval) / interval) * modelHeight * 0.08;
+  let angle = 0, distance = cameraBaseDistance, height = cameraBaseY;
+  if (shot === 0) distance = cameraBaseDistance - zoom;
+  if (shot === 1) { angle = 0.38; distance = cameraBaseDistance * 0.94 - zoom; height += modelHeight * 0.015; }
+  if (shot === 2) { angle = -0.38; distance = cameraBaseDistance * 0.94 - zoom; height += modelHeight * 0.015; }
+  if (shot === 3) { distance = cameraBaseDistance * 0.78 - zoom * 0.5; height += modelHeight * 0.04; }
+  camera.position.set(modelCenter.x + Math.sin(angle) * distance, height, modelCenter.z + Math.cos(angle) * distance);
+  camera.lookAt(modelCenter.x, cameraTargetY, modelCenter.z);
+}
+
+/* ============================ الدالة التي يستدعيها render.js ============================ */
+window.renderFrame = function (timeSec = 0, deltaSec = 1 / 30, volume = 0) {
+  if (modelReady) {
+    volSm += (volume - volSm) * 0.15;
+    volAvg = volAvg * 0.985 + volume * 0.015;
+    runScheduler(timeSec, deltaSec, volume);
+    const st = evaluate(timeSec);
+    resetAllBones();
+    applyPose(st.pose);
+    updateFace(volume, st.face, st.lipGain);
+    if (pen) pen.visible = penVisible;
+    updateYouTubeCamera(timeSec);
+  }
+  renderer.render(scene, camera);
+  return renderer.domElement.toDataURL("image/png").split(",")[1];
+};
+
+async function init() {
+  addStudioLights();
+  const gltf = await loader.loadAsync(MODEL_FILE);
+  model = gltf.scene;
+  scene.add(model);
+  registerModelObjects();
+  prepareRig();
+  calculateCamera();
+  createPen();
+  modelReady = true;
+  window.isModelReady = true;
+  renderer.render(scene, camera);
+}
+
+window.readyPromise = init().catch((e) => { console.error("MODEL_INIT_ERROR:", e); throw e; });
+
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight, false);
+});
+</script>
 </body>
 </html>
