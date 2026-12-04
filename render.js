@@ -9,6 +9,7 @@ const http = require('http');
   const deltaSec = 1 / fps;
   if (!fs.existsSync('frames')) fs.mkdirSync('frames');
 
+  // البحث التلقائي عن أي ملف صوتي يبدأ بـ voice. بأي صيغة
   const supportedExts = ['.mp3', '.wav', '.m4a', '.ogg', '.aac', '.flac', '.opus'];
   const files = fs.readdirSync(__dirname);
   const audioFile = files.find(f => 
@@ -49,11 +50,16 @@ const http = require('http');
 
   const browser = await puppeteer.launch({
     headless: 'new',
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--enable-webgl', '--ignore-gpu-blocklist']
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--enable-webgl',
+      '--ignore-gpu-blocklist',
+      '--enable-unsafe-swiftshader'
+    ]
   });
   const page = await browser.newPage();
   
-  // طباعة رسائل المتصفح في سجل GitHub
   page.on('console', msg => console.log('BROWSER:', msg.text()));
   page.on('pageerror', err => console.error('PAGE ERROR:', err));
 
