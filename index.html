@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Avatar Motion Renderer</title>
   <style>
-    html, body { width:100%; height:100%; margin:0; padding:0; overflow:hidden; background:#00ff00; }
+    html, body { width:100%; height:100%; margin:0; padding:0; overflow:hidden; background:#0b0f19; }
     canvas { display:block; width:100%; height:100%; }
   </style>
 </head>
@@ -22,10 +22,20 @@
 <script type="module">
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 
 /* ============================ الإعدادات ============================ */
 const MODEL_FILE = "avatar.glb";
-const BACKGROUND = 0x00ff00;     // أخضر للـ Chroma Key
+const USE_STUDIO = true;         // false: خلفية خضراء بدون استوديو (Chroma Key)
+const GREEN_BACKGROUND = 0x00ff00;
+const CAMERA_MODE = "fixed";     // "fixed" = كاميرا ثابتة | "multi" = أربع زوايا (أمامي/يمين/يسار/مقرب)
+const DESK_RATIO = 0.44;         // ارتفاع سطح المكتب كنسبة من طول الشخصية
+const PRACTICAL = 1.0;           // شدة الإضاءات العملية (مصباح/شاشة/LED): ارفعها أو اخفضها
+const FRAMING = {
+  top: 0.035,     // مساحة فوق الرأس (نسبة من الطول)
+  bottom: 0.20,   // أسفل الإطار كنسبة من الطول فوق الأرضية (يُظهر المكتب)
+  lift: 0.08      // رفع الكاميرا قليلاً فوق نقطة النظر
+};
 const USE_PEN = false;           // true: يستعمل الوضع التلقائي حركات القلم أيضاً
 const REST_CURL = 14;            // انحناء الأصابع الطبيعي (درجات)
 const VOL = { silence: 0.05, talk: 0.18, fast: 0.40, spike: 0.55 };   // عتبات الصوت
@@ -37,7 +47,7 @@ const clamp = THREE.MathUtils.clamp;
 const ss = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(BACKGROUND);
+scene.background = new THREE.Color(USE_STUDIO ? 0x0b0f19 : GREEN_BACKGROUND);
 
 const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.01, 1000);
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: false });
@@ -45,7 +55,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight, false);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.1;
+renderer.toneMappingExposure = USE_STUDIO ? 1.15 : 1.1;
 document.body.appendChild(renderer.domElement);
 
 const loader = new GLTFLoader();
@@ -54,16 +64,16 @@ let modelCenter = new V3(), modelHeight = 2, cameraBaseY = 1.2, cameraBaseDistan
 
 /* ============================ الشخصية: العظام والـ Morphs ============================ */
 /*
-  مهم: GLTFLoader يحذف النقطتين من أسماء العظام ("mixamorig:Spine" تصبح "mixamorigSpine"),
-  لذلك أسماء العظام هنا تُطبَّع (حروف صغيرة بلا رموز وبلا البادئة mixamorig).
+  GLTFLoader يحذف النقطتين من أسماء العظام ("mixamorig:Spine" تصبح "mixamorigSpine"),
+  لذلك تُطبَّع الأسماء هنا (حروف صغيرة بلا رموز وبلا البادئة mixamorig).
 */
 const norm = (n) => n.toLowerCase().replace(/[^a-z0-9]/g, "").replace(/^mixamorig\d*/, "");
-const boneMap = new Map();       // اسم مُطبَّع -> Bone
-const restQ = new Map();         // Bone -> Quaternion (وضعية الراحة بعد خفض الذراعين)
-const restWQ = new Map();        // Bone -> World Quaternion في وضعية الراحة
-const restDir = new Map();       // مجموعة -> اتجاه العظم نحو ابنه (للـ twist)
+const boneMap = new Map();
+const restQ = new Map();
+const restWQ = new Map();
+const restDir = new Map();
 const morphMeshes = [];
-const SIDE = { l: 1, r: -1 };    // l على محور +X بعد تصحيح الاتجاه
+const SIDE = { l: 1, r: -1 };
 
 const fingerJoints = (side, name) =>
   [1, 2, 3].map((n, i) => [`${side}hand${name}${n}`, [0.9, 1, 0.7][i]]);
@@ -87,13 +97,13 @@ const CHILD = {
 };
 
 /*
-  القنوات (كلها بالدرجات، اليمين/اليسار من منظور المشاهد):
-  torso/neck/head : pitch (+ = انحناء للأمام/خفض الرأس) ، yaw (+ = نحو يمين الشاشة) ، roll (+ = ميل نحو يمين الشاشة)
-  lSh/rSh         : up (رفع الكتف)
-  lArm/rArm       : fwd (رفع للأمام) ، out (ابتعاد عن الجسم) ، twist
-  lFore/rFore     : bend (ثني المرفق) ، twist
+  القنوات (بالدرجات، اليمين/اليسار من منظور المشاهد):
+  torso/neck/head : pitch (+ = للأمام) ، yaw (+ = نحو يمين الشاشة) ، roll (+ = ميل نحو يمين الشاشة)
+  lSh/rSh         : up
+  lArm/rArm       : fwd ، out ، twist
+  lFore/rFore     : bend ، twist
   lHand/rHand     : fwd ، side ، twist
-  lIdx.. rPnk     : curl (ثني الأصبع)
+  lIdx.. rPnk     : curl
 */
 const CH_ORDER = ["twist", "out", "fwd", "side", "up", "pitch", "yaw", "roll", "bend", "curl"];
 
@@ -114,7 +124,6 @@ function desiredAxis(group, ch) {
   return null;
 }
 
-/* يختار محور العظم المحلي الأقرب للمحور العالمي المطلوب (معايرة تلقائية) */
 function calibrate(bone, worldAxis) {
   const wq = restWQ.get(bone);
   if (!wq || !worldAxis) return null;
@@ -154,7 +163,6 @@ function registerModelObjects() {
   }
 }
 
-/* يدير الشخصية نحو الكاميرا، يخفض الذراعين من T-pose، ثم يحفظ وضعية الراحة */
 function prepareRig() {
   model.updateMatrixWorld(true);
   const la = boneMap.get("leftarm"), ra = boneMap.get("rightarm");
@@ -278,7 +286,6 @@ talk("slowTalkGesture", 0.6, 0.45);
 talk("talkGesture", 1, 0.8);
 talk("fastTalkGesture", 1.6, 1.5);
 
-/* الحركات الأصلية في الملف القديم */
 mo("explain", 4, P(both(30, 28, 70), H(1)), { osc: { "rFore.bend": [6, 0.7], "lFore.bend": [6, 0.6, 1.5], "head.roll": [2, 0.5] } });
 mo("point", 3.2, P(arm("r", 75, 6, 25), POINT("r"), H(2)));
 mo("think", 4.2, P(H(-10, 0, 8), T(2)));
@@ -359,7 +366,7 @@ mo("confidentPosture", 4, P(T(-2), H(-2), both(5, 15, 18)), { att: 0.8 });
 mo("tiredPosture", 4, P(T(8), H(10), sh(-7), both(0, 0, 6)), { att: 1, rel: 1, face: { eyeBlinkLeft: .25, eyeBlinkRight: .25, mouthFrownLeft: .15, mouthFrownRight: .15 }, osc: { "torso.pitch": [1, 0.25] } });
 mo("thinkingPosture", 5, P(H(7, 0, 7), arm("r", 30, -10, 115), arm("l", 20, -15, 95), fing("r", 40, 40, 40, 40)), { att: 0.9, rel: 0.9, face: FACE.serious });
 
-/* ----- القلم (يظهر القلم تلقائياً عند أول حركة قلم) ----- */
+/* ----- القلم ----- */
 const HOLD = fing("r", 35, 40, 40, 40);
 mo("holdPen", 2.6, P(arm("r", 30, 10, 100), HOLD, H(2)), { pen: true });
 mo("pointWithPen", 2.6, P(arm("r", 70, 8, 25), HOLD), { pen: true });
@@ -386,7 +393,6 @@ faceMo("doubtFace", FACE.doubt);
 faceMo("confusedFace", FACE.confused);
 faceMo("reliefFace", FACE.relief);
 
-/* أسماء بديلة: "Hand To Chest" و "handToChest" و "hand_to_chest" كلها تعمل */
 const ALIAS = {};
 for (const k of Object.keys(M)) ALIAS[k.toLowerCase()] = k;
 ALIAS.neutralidle = "neutralIdle"; ALIAS.lean = "leanForward";
@@ -436,7 +442,7 @@ function startMotion(name, t, ov = {}) {
   }
   const groups = groupsOf(m);
   for (const i of active) {
-    if (i.m.prio !== m.prio || i.m.prio < 0) continue;   // الحركات تتبادل الإزاحة مع نفس النوع فقط
+    if (i.m.prio !== m.prio || i.m.prio < 0) continue;
     for (const g of groups) if (i.groups.has(g) && i.fade[g] == null) i.fade[g] = t;
   }
   if (m.pen) penVisible = true;
@@ -509,6 +515,16 @@ function applyPose(pose) {
     }
   }
   for (const [bone, q] of deltas) bone.quaternion.copy(restQ.get(bone)).multiply(q);
+}
+
+/* نفس اسم الدالة القديمة: تحسب الحركات المدموجة وتطبّقها على العظام */
+function applyBlendedMotion(timeSec, intensity = 1) {
+  if (!modelReady) return null;
+  const st = evaluate(timeSec);
+  if (intensity !== 1) for (const k in st.pose) st.pose[k] *= intensity;
+  resetAllBones();
+  applyPose(st.pose);
+  return st;
 }
 
 function updateFace(vol, faceMap, lipGain) {
@@ -586,13 +602,11 @@ const EXPR_POOL = ["eyebrowRaise", "mouthSmile", "seriousFace", "eyebrowFrown"];
 function runScheduler(t, dt, vol) {
   if (!active.length) startMotion("idle", 0);
 
-  /* رمش تلقائي */
   if (t >= auto.nextBlink) {
     startMotion(rng() < 0.12 ? "longBlink" : "blink", t);
     auto.nextBlink = t + 2.2 + rng() * 3.2;
   }
 
-  /* الجدول الزمني اليدوي (timeline.json) */
   if (timeline) {
     while (tlIndex < timeline.length && timeline[tlIndex].t <= t) {
       const e = timeline[tlIndex++];
@@ -600,7 +614,6 @@ function runScheduler(t, dt, vol) {
     }
   }
 
-  /* حركة الكلام المحيطة حسب شدة الصوت */
   auto.silence = vol < VOL.silence ? auto.silence + dt : 0;
   if (auto.farewelled) return;
   const want = auto.silence > 0.5 ? "neutralIdle"
@@ -609,7 +622,7 @@ function runScheduler(t, dt, vol) {
     auto.ambient = want; auto.ambientSince = t;
     startMotion(want, t);
   }
-  if (timeline) return;     // مع timeline.json لا تُضاف حركات عشوائية
+  if (timeline) return;
 
   if (!auto.greeted) { auto.greeted = true; startMotion("greeting", t); return; }
   if (totalDuration && totalDuration - t < 3.8) { auto.farewelled = true; startMotion("farewell", t); return; }
@@ -629,8 +642,425 @@ function runScheduler(t, dt, vol) {
   if (t >= auto.nextExpr) { startMotion(pick(EXPR_POOL), t); auto.nextExpr = t + 6 + rng() * 6; }
 }
 
-/* ============================ الكاميرا والإضاءة ============================ */
-function addStudioLights() {
+/* ============================ الاستوديو الإجرائي (بدون صور أو نماذج خارجية) ============================ */
+let studio = null, screenCtx = null, screenTex = null;
+const SCREEN_W = 768, SCREEN_H = 324;
+
+function canvasTex(w, h, draw, repeat) {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const ctx = c.getContext("2d");
+  draw(ctx, w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat[0], repeat[1]); }
+  return t;
+}
+
+function radialGlowTex(r, g, b) {
+  return canvasTex(256, 256, (ctx, w, h) => {
+    const gr = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    gr.addColorStop(0, `rgba(${r},${g},${b},0.9)`);
+    gr.addColorStop(0.35, `rgba(${r},${g},${b},0.35)`);
+    gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+    ctx.fillStyle = gr; ctx.fillRect(0, 0, w, h);
+  });
+}
+
+function drawScreen(ctx, w, h, t, vol) {
+  const amp = 0.35 + vol * 1.6;
+  const bg = ctx.createLinearGradient(0, 0, w, h);
+  bg.addColorStop(0, "#030614"); bg.addColorStop(0.5, "#0e0a2a"); bg.addColorStop(1, "#031b2b");
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = "rgba(120,160,255,0.07)"; ctx.lineWidth = 1;
+  for (let x = 0; x < w; x += 36) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+  for (let y = 0; y < h; y += 36) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+
+  const layers = [
+    { f: 0.010, s: 1.3, a: 0.20, w: 3.2, al: 0.95, ph: 0 },
+    { f: 0.014, s: -0.9, a: 0.15, w: 2.4, al: 0.70, ph: 1.7 },
+    { f: 0.007, s: 0.6, a: 0.26, w: 2, al: 0.50, ph: 3.1 }
+  ];
+  for (const L of layers) {
+    const gr = ctx.createLinearGradient(0, 0, w, 0);
+    gr.addColorStop(0, "#22d3ee"); gr.addColorStop(0.5, "#60a5fa"); gr.addColorStop(1, "#a855f7");
+    ctx.strokeStyle = gr; ctx.lineWidth = L.w; ctx.globalAlpha = L.al;
+    ctx.shadowColor = "#38bdf8"; ctx.shadowBlur = 10;
+    ctx.beginPath();
+    for (let x = 0; x <= w; x += 4) {
+      const y = h * 0.46 + Math.sin(x * L.f + t * L.s + L.ph) * h * L.a * amp
+        + Math.sin(x * L.f * 2.3 - t * L.s * 0.7) * h * L.a * 0.35 * amp;
+      if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+
+  const n = 56, bw = w / n;
+  for (let i = 0; i < n; i++) {
+    const v = (Math.sin(i * 0.45 + t * 2.1) * 0.5 + 0.5) * (Math.sin(i * 0.17 - t * 1.3) * 0.5 + 0.5);
+    const bh = h * (0.04 + v * 0.20 * (0.4 + vol * 1.8));
+    const gr = ctx.createLinearGradient(0, h - bh, 0, h);
+    gr.addColorStop(0, "rgba(168,85,247,0.9)"); gr.addColorStop(1, "rgba(34,211,238,0.55)");
+    ctx.fillStyle = gr;
+    ctx.fillRect(i * bw + 2, h - bh - 8, bw - 4, bh);
+  }
+
+  const vg = ctx.createRadialGradient(w / 2, h / 2, h * 0.3, w / 2, h / 2, w * 0.7);
+  vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,0.45)");
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, w, h);
+}
+
+function buildRealisticYouTubeStudio(box, size) {
+  const S = size.y;
+  const u = (v) => v * S;
+  const srand = rngFactory(777);
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+
+  /* ---- 1) الغلاف الجوي والعمق ---- */
+  scene.background = new THREE.Color(0x0b0f19);
+  scene.fog = new THREE.FogExp2(0x0b0f19, 0.09 * (1.75 / S));
+
+  const g = new THREE.Group();
+  g.position.set(modelCenter.x, box.min.y, modelCenter.z);   // محلي: x,z نسبة للشخصية و y من الأرضية
+  scene.add(g);
+  studio = g;
+
+  const mat = (o) => new THREE.MeshStandardMaterial(o);
+  const basic = (color) => new THREE.MeshBasicMaterial({ color, toneMapped: false });
+  const B = (w, h, d) => new THREE.BoxGeometry(u(w), u(h), u(d));
+  const RB = (w, h, d, r = 0.004) => new RoundedBoxGeometry(u(w), u(h), u(d), 3, u(r));
+  const add = (geo, m, x, y, z, parent = g) => {
+    const me = new THREE.Mesh(geo, m);
+    me.position.set(u(x), u(y), u(z));
+    parent.add(me);
+    return me;
+  };
+  const rod = (p1, p2, r, m) => {
+    const a = new V3(...p1).multiplyScalar(S), b = new V3(...p2).multiplyScalar(S);
+    const me = new THREE.Mesh(new THREE.CylinderGeometry(u(r), u(r), a.distanceTo(b), 12), m);
+    me.position.copy(a).add(b).multiplyScalar(0.5);
+    me.quaternion.setFromUnitVectors(new V3(0, 1, 0), b.clone().sub(a).normalize());
+    g.add(me);
+    return me;
+  };
+  const plight = (color, k, x, y, z, distS) => {
+    const l = new THREE.PointLight(color, k * PRACTICAL * S * S, u(distS), 2);
+    l.position.set(u(x), u(y), u(z));
+    g.add(l);
+    return l;
+  };
+
+  /* ---- خامات إجرائية (Canvas) ---- */
+  const woodSlatTex = canvasTex(256, 512, (c, w, h) => {
+    c.fillStyle = "#5d3b22"; c.fillRect(0, 0, w, h);
+    for (let i = 0; i < 160; i++) {
+      const x = srand() * w;
+      c.strokeStyle = srand() < 0.7 ? `rgba(28,16,9,${0.12 + srand() * 0.22})` : `rgba(160,110,65,${0.06 + srand() * 0.1})`;
+      c.lineWidth = 0.6 + srand() * 1.8;
+      c.beginPath(); c.moveTo(x, 0);
+      for (let y = 0; y <= h; y += 64) c.lineTo(x + Math.sin(y * 0.02 + i) * 2.5, y);
+      c.stroke();
+    }
+  });
+  const walnutTex = canvasTex(512, 256, (c, w, h) => {
+    c.fillStyle = "#3a2417"; c.fillRect(0, 0, w, h);
+    for (let i = 0; i < 120; i++) {
+      const y = srand() * h;
+      c.strokeStyle = srand() < 0.7 ? `rgba(20,11,6,${0.15 + srand() * 0.25})` : `rgba(120,80,48,${0.07 + srand() * 0.1})`;
+      c.lineWidth = 0.6 + srand() * 1.6;
+      c.beginPath(); c.moveTo(0, y);
+      for (let x = 0; x <= w; x += 64) c.lineTo(x, y + Math.sin(x * 0.015 + i) * 3);
+      c.stroke();
+    }
+  });
+  const floorTex = canvasTex(512, 512, (c, w, h) => {
+    const rows = 8, rh = h / rows;
+    for (let r = 0; r < rows; r++) {
+      const l = 17 + srand() * 7;
+      c.fillStyle = `hsl(25,35%,${l}%)`; c.fillRect(0, r * rh, w, rh);
+      for (let i = 0; i < 18; i++) {
+        c.strokeStyle = `rgba(0,0,0,${0.06 + srand() * 0.12})`; c.lineWidth = 1;
+        const y = r * rh + srand() * rh;
+        c.beginPath(); c.moveTo(0, y); c.lineTo(w, y + (srand() - 0.5) * 6); c.stroke();
+      }
+      c.strokeStyle = "rgba(0,0,0,0.55)"; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(0, r * rh); c.lineTo(w, r * rh); c.stroke();
+      const jx = srand() * w;
+      c.beginPath(); c.moveTo(jx, r * rh); c.lineTo(jx, (r + 1) * rh); c.stroke();
+    }
+  }, [3, 2.5]);
+  const noiseTexWall = canvasTex(256, 256, (c, w, h) => {
+    c.fillStyle = "#d0d0d0"; c.fillRect(0, 0, w, h);
+    for (let i = 0; i < 5000; i++) {
+      const v = Math.floor(150 + srand() * 105);
+      c.fillStyle = `rgba(${v},${v},${v},0.25)`;
+      c.fillRect(srand() * w, srand() * h, 2, 2);
+    }
+  }, [8, 3]);
+  const rugTex = canvasTex(512, 340, (c, w, h) => {
+    c.fillStyle = "#26303d"; c.fillRect(0, 0, w, h);
+    c.strokeStyle = "#b99a62"; c.lineWidth = 5; c.strokeRect(24, 24, w - 48, h - 48);
+    c.strokeStyle = "rgba(185,154,98,0.35)"; c.lineWidth = 2; c.strokeRect(40, 40, w - 80, h - 80);
+    for (let i = 0; i < 9; i++) {
+      c.beginPath();
+      c.moveTo(w / 2 - 150 + i * 38, h / 2); c.lineTo(w / 2 - 131 + i * 38, h / 2 - 28);
+      c.lineTo(w / 2 - 112 + i * 38, h / 2); c.lineTo(w / 2 - 131 + i * 38, h / 2 + 28); c.closePath();
+      c.stroke();
+    }
+  });
+  const frameArtTex = canvasTex(128, 160, (c, w, h) => {
+    const gr = c.createLinearGradient(0, 0, 0, h);
+    gr.addColorStop(0, "#f59e0b"); gr.addColorStop(0.55, "#be185d"); gr.addColorStop(1, "#1e1b4b");
+    c.fillStyle = gr; c.fillRect(0, 0, w, h);
+    c.fillStyle = "rgba(255,230,180,0.9)"; c.beginPath(); c.arc(w * 0.5, h * 0.42, 22, 0, TAU); c.fill();
+    c.fillStyle = "#0f0a24"; c.beginPath(); c.moveTo(0, h); c.lineTo(w * 0.35, h * 0.68); c.lineTo(w * 0.62, h); c.fill();
+    c.beginPath(); c.moveTo(w * 0.4, h); c.lineTo(w * 0.78, h * 0.6); c.lineTo(w, h); c.fill();
+  });
+  const tabletTex = canvasTex(128, 88, (c, w, h) => {
+    c.fillStyle = "#0b1020"; c.fillRect(0, 0, w, h);
+    c.fillStyle = "rgba(56,189,248,0.7)"; c.fillRect(8, 8, 50, 8);
+    c.fillStyle = "rgba(168,85,247,0.6)"; c.fillRect(8, 24, 70, 28); c.fillRect(84, 24, 36, 28);
+    c.fillStyle = "rgba(148,163,184,0.5)"; c.fillRect(8, 60, 100, 5); c.fillRect(8, 70, 70, 5);
+  });
+  for (const t of [woodSlatTex, walnutTex]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = maxAniso; }
+
+  const wallMat = mat({ color: 0x353a42, roughness: 0.85, metalness: 0, map: noiseTexWall, side: THREE.DoubleSide });
+  const walnutMat = mat({ color: 0xffffff, roughness: 0.4, metalness: 0.2, map: walnutTex });
+  const darkWoodMat = mat({ color: 0x1b1713, roughness: 0.55, metalness: 0.1 });
+
+  const WALL_Z = -0.85;
+
+  /* ---- أرضية وجدران وسقف ---- */
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(u(5), u(3.9)),
+    mat({ color: 0xffffff, roughness: 0.55, metalness: 0.05, map: floorTex }));
+  floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0, u(WALL_Z + 1.95)); g.add(floor);
+
+  const backWall = new THREE.Mesh(new THREE.PlaneGeometry(u(5), u(2.4)), wallMat);
+  backWall.position.set(0, u(1.2), u(WALL_Z)); g.add(backWall);
+  for (const sx of [-1, 1]) {
+    const w = new THREE.Mesh(new THREE.PlaneGeometry(u(3.9), u(2.4)), wallMat);
+    w.rotation.y = sx * Math.PI / 2; w.position.set(u(2.5 * sx), u(1.2), u(WALL_Z + 1.95)); g.add(w);
+  }
+  const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(u(5), u(3.9)), wallMat);
+  ceiling.rotation.x = Math.PI / 2; ceiling.position.set(0, u(2.4), u(WALL_Z + 1.95)); g.add(ceiling);
+  add(B(5, 0.06, 0.02), darkWoodMat, 0, 0.03, WALL_Z + 0.01);
+
+  /* ---- 2) جدار الشرائح الخشبية العازلة للصوت (ثلاثية الأبعاد) ---- */
+  add(B(1.56, 1.56, 0.01), mat({ color: 0x08080a, roughness: 1 }), 0, 0.87, WALL_Z + 0.006);
+  const SLATS = 24;
+  const slatMat = mat({ color: 0xffffff, roughness: 0.6, metalness: 0.05, map: woodSlatTex });
+  const slats = new THREE.InstancedMesh(B(0.052, 1.5, 0.03), slatMat, SLATS);
+  const dummy = new THREE.Object3D(), col = new THREE.Color();
+  for (let i = 0; i < SLATS; i++) {
+    dummy.position.set(u(-0.75 + 0.026 + i * 0.0625), u(0.87), u(WALL_Z + 0.027));
+    dummy.updateMatrix();
+    slats.setMatrixAt(i, dummy.matrix);
+    slats.setColorAt(i, col.setScalar(0.5 + srand() * 0.35));
+  }
+  slats.instanceMatrix.needsUpdate = true; slats.instanceColor.needsUpdate = true;
+  g.add(slats);
+
+  /* ---- 4) شاشة العرض العريضة المضيئة ---- */
+  const MON = { x: 0, y: 0.93, z: WALL_Z + 0.075, w: 1.08, h: 0.456 };
+  const screenCanvas = document.createElement("canvas");
+  screenCanvas.width = SCREEN_W; screenCanvas.height = SCREEN_H;
+  screenCtx = screenCanvas.getContext("2d");
+  drawScreen(screenCtx, SCREEN_W, SCREEN_H, 0, 0);
+  screenTex = new THREE.CanvasTexture(screenCanvas);
+  screenTex.colorSpace = THREE.SRGBColorSpace;
+  screenTex.anisotropy = maxAniso;
+
+  add(B(MON.w + 0.04, MON.h + 0.04, 0.03), mat({ color: 0x0d0e12, roughness: 0.4, metalness: 0.7 }), MON.x, MON.y, MON.z);
+  const screenMesh = new THREE.Mesh(new THREE.PlaneGeometry(u(MON.w), u(MON.h)),
+    new THREE.MeshBasicMaterial({ map: screenTex, toneMapped: false, fog: false }));
+  screenMesh.position.set(u(MON.x), u(MON.y), u(MON.z + 0.0165)); g.add(screenMesh);
+
+  const neonCyan = basic(0x2ee6ff), neonViolet = basic(0x9b5cff);
+  const nz = MON.z + 0.017, nt = 0.007;
+  add(B(MON.w + 0.05, nt, 0.006), neonCyan, MON.x, MON.y + MON.h / 2 + 0.02, nz);
+  add(B(MON.w + 0.05, nt, 0.006), neonCyan, MON.x, MON.y - MON.h / 2 - 0.02, nz);
+  add(B(nt, MON.h + 0.05, 0.006), neonViolet, MON.x - MON.w / 2 - 0.02, MON.y, nz);
+  add(B(nt, MON.h + 0.05, 0.006), neonViolet, MON.x + MON.w / 2 + 0.02, MON.y, nz);
+
+  const glowMon = new THREE.Mesh(new THREE.PlaneGeometry(u(1.9), u(1.0)),
+    new THREE.MeshBasicMaterial({ map: radialGlowTex(90, 190, 255), transparent: true, opacity: 0.45,
+      blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false }));
+  glowMon.position.set(u(MON.x), u(MON.y), u(MON.z - 0.012)); g.add(glowMon);
+  plight(0x4cc9f0, 0.9, 0, MON.y, WALL_Z + 0.30, 2.6);
+
+  /* ---- رفوف عائمة + كتب + نباتات + LED دافئ ---- */
+  const BOOK_COLORS = [0x8c2f39, 0x2f5d62, 0xb08d57, 0x3d405b, 0x6b705c, 0xa5a58d, 0xcb997e, 0x264653, 0xe9c46a];
+  const warmLed = basic(0xffb36b);
+
+  function shelf(x, y) {
+    add(RB(0.44, 0.014, 0.10, 0.003), walnutMat, x, y, WALL_Z + 0.055);
+    add(B(0.40, 0.003, 0.008), warmLed, x, y - 0.010, WALL_Z + 0.095);
+    plight(0xffa95a, 0.45, x, y - 0.22, WALL_Z + 0.22, 1.4);
+  }
+  function books(x0, y, z, n) {
+    let x = x0;
+    for (let i = 0; i < n; i++) {
+      const w = 0.014 + srand() * 0.01, h = 0.075 + srand() * 0.04, d = 0.055 + srand() * 0.015;
+      const bk = add(B(w, h, d), mat({ color: BOOK_COLORS[Math.floor(srand() * BOOK_COLORS.length)], roughness: 0.7 }),
+        x + w / 2, y + 0.007 + h / 2, z);
+      if (i === n - 1) { bk.rotation.z = -0.28; bk.position.x += u(0.02); }
+      x += w + 0.002;
+    }
+  }
+  function plant(x, y, z, s = 1) {
+    add(new THREE.CylinderGeometry(u(0.028 * s), u(0.022 * s), u(0.04 * s), 20),
+      mat({ color: 0xe8e2d6, roughness: 0.5 }), x, y + 0.02 * s, z);
+    add(new THREE.CylinderGeometry(u(0.025 * s), u(0.025 * s), u(0.004), 16),
+      mat({ color: 0x2a1a10, roughness: 1 }), x, y + 0.04 * s, z);
+    const leafGeo = new THREE.SphereGeometry(1, 10, 8);
+    for (let i = 0; i < 11; i++) {
+      const pivot = new THREE.Group();
+      pivot.position.set(u(x), u(y + 0.04 * s), u(z));
+      pivot.rotation.set(0.25 + srand() * 0.7, srand() * TAU, 0, "YXZ");
+      const leaf = new THREE.Mesh(leafGeo, mat({ color: new THREE.Color().setHSL(0.30 + srand() * 0.06, 0.55, 0.20 + srand() * 0.1), roughness: 0.6 }));
+      leaf.scale.set(u(0.014 * s), u(0.055 * s), u(0.004 * s));
+      leaf.position.y = u(0.055 * s);
+      pivot.add(leaf); g.add(pivot);
+    }
+  }
+  function vine(x, y, z) {
+    const leafGeo = new THREE.SphereGeometry(1, 8, 6);
+    for (let i = 0; i < 16; i++) {
+      const t = i / 15;
+      const leaf = new THREE.Mesh(leafGeo, mat({ color: new THREE.Color().setHSL(0.31 + srand() * 0.05, 0.5, 0.2 + srand() * 0.08), roughness: 0.6 }));
+      leaf.scale.set(u(0.016), u(0.011), u(0.004));
+      leaf.position.set(u(x + Math.sin(t * 6) * 0.012), u(y - t * 0.17), u(z + 0.03 + t * 0.012));
+      leaf.rotation.z = srand() * 1.5; g.add(leaf);
+    }
+  }
+
+  shelf(-0.95, 1.05);
+  books(-1.13, 1.05, WALL_Z + 0.055, 8);
+  plant(-0.80, 1.057, WALL_Z + 0.06, 0.9);
+  vine(-0.74, 1.04, WALL_Z + 0.06);
+
+  shelf(0.95, 1.05);
+  plant(0.82, 1.057, WALL_Z + 0.06, 1.1);
+  plant(1.06, 1.057, WALL_Z + 0.06, 0.8);
+  add(B(0.075, 0.095, 0.006), mat({ color: 0x15130f, roughness: 0.5 }), 0.94, 1.105, WALL_Z + 0.05).rotation.z = 0.05;
+  add(new THREE.PlaneGeometry(u(0.06), u(0.078)), new THREE.MeshBasicMaterial({ map: frameArtTex, toneMapped: false }),
+    0.94, 1.105, WALL_Z + 0.0535).rotation.z = 0.05;
+
+  /* ---- مصباح أرضي دافئ (يمين) ---- */
+  const LAMP = { x: 0.95, z: -0.5 };
+  const metalDark = mat({ color: 0x15161a, roughness: 0.4, metalness: 0.8 });
+  add(new THREE.CylinderGeometry(u(0.07), u(0.07), u(0.012), 28), metalDark, LAMP.x, 0.006, LAMP.z);
+  add(new THREE.CylinderGeometry(u(0.006), u(0.006), u(0.8), 12), metalDark, LAMP.x, 0.41, LAMP.z);
+  add(new THREE.CylinderGeometry(u(0.075), u(0.1), u(0.17), 32, 1, true),
+    mat({ color: 0xffe2b0, emissive: 0xffa24d, emissiveIntensity: 1.5, roughness: 1, side: THREE.DoubleSide, transparent: true, opacity: 0.93 }),
+    LAMP.x, 0.9, LAMP.z);
+  const lampGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: radialGlowTex(255, 170, 90), transparent: true, opacity: 0.55,
+    blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false }));
+  lampGlow.scale.set(u(0.6), u(0.6), 1); lampGlow.position.set(u(LAMP.x), u(0.9), u(LAMP.z + 0.05)); g.add(lampGlow);
+  plight(0xffb067, 2.0, LAMP.x - 0.05, 0.85, LAMP.z + 0.1, 4);
+
+  /* ---- طرف سرير عصري (يسار الخلفية) ---- */
+  const bedWood = mat({ color: 0x2a1f17, roughness: 0.6, metalness: 0.05 });
+  add(B(0.8, 0.14, 0.65), bedWood, -1.25, 0.07, WALL_Z + 0.35);
+  add(RB(0.78, 0.12, 0.63, 0.02), mat({ color: 0xcfc8bd, roughness: 0.9 }), -1.25, 0.20, WALL_Z + 0.35);
+  add(RB(0.80, 0.035, 0.40, 0.012), mat({ color: 0x2f4858, roughness: 0.95 }), -1.25, 0.275, WALL_Z + 0.45);
+  add(RB(0.30, 0.07, 0.20, 0.025), mat({ color: 0xe9e4da, roughness: 0.9 }), -1.40, 0.30, WALL_Z + 0.14);
+  add(RB(0.30, 0.07, 0.20, 0.025), mat({ color: 0xd8d2c6, roughness: 0.9 }), -1.10, 0.30, WALL_Z + 0.14);
+  add(RB(0.84, 0.55, 0.04, 0.015), mat({ color: 0x2b2f38, roughness: 0.95 }), -1.25, 0.35, WALL_Z + 0.03);
+
+  /* ---- بساط ---- */
+  const rug = new THREE.Mesh(new THREE.PlaneGeometry(u(1.7), u(1.1)), mat({ color: 0xffffff, roughness: 1, map: rugTex }));
+  rug.rotation.x = -Math.PI / 2; rug.position.set(0, u(0.002), u(0.62)); g.add(rug);
+
+  /* ---- 3) مكتب المذيع (سطح عند 44% من طول الشخصية) ---- */
+  const DESK_TOP = DESK_RATIO;          // y لسطح المكتب
+  const DZ0 = 0.34, DZ1 = 0.70;         // يبدأ بعيداً عن يدي الشخصية حتى لا تتداخلان
+  const deskCenterZ = (DZ0 + DZ1) / 2, deskDepth = DZ1 - DZ0;
+  add(RB(1.6, 0.028, deskDepth, 0.008), walnutMat, 0, DESK_TOP - 0.014, deskCenterZ);
+  add(B(1.5, 0.37, 0.02), darkWoodMat, 0, 0.245, DZ1 - 0.04);                         // اللوح الأمامي
+  for (const sx of [-1, 1]) add(B(0.03, DESK_TOP - 0.028, deskDepth - 0.02), darkWoodMat, 0.72 * sx, (DESK_TOP - 0.028) / 2, deskCenterZ);
+  const deskLed = basic(0x7c5cff);
+  add(B(1.5, 0.004, 0.012), deskLed, 0, DESK_TOP - 0.032, DZ1 - 0.012);                // LED أسفل الحافة
+  plight(0x7c5cff, 0.5, 0, 0.28, DZ1 + 0.12, 1.5);
+
+  /* ميكروفون بودكاست على ذراع (جانب الكادر) */
+  const micPos = new V3(-0.42, 0.62, 0.52);
+  const micTarget = new V3(0, 0.92, 0.05);
+  const micDir = micTarget.clone().sub(micPos).normalize();
+  add(B(0.03, 0.04, 0.03), metalDark, -0.58, DESK_TOP + 0.02, 0.36);
+  rod([-0.58, DESK_TOP + 0.04, 0.36], [-0.58, 0.72, 0.40], 0.007, metalDark);
+  rod([-0.58, 0.72, 0.40], [micPos.x, micPos.y, micPos.z], 0.006, metalDark);
+  const micBody = new THREE.Mesh(new THREE.CapsuleGeometry(u(0.022), u(0.09), 6, 16),
+    mat({ color: 0x1b1c21, roughness: 0.35, metalness: 0.85 }));
+  micBody.position.copy(micPos).multiplyScalar(S);
+  micBody.quaternion.setFromUnitVectors(new V3(0, 1, 0), micDir);
+  g.add(micBody);
+  const ringLed = new THREE.Mesh(new THREE.TorusGeometry(u(0.03), u(0.003), 8, 40), basic(0xfff1d6));
+  ringLed.position.copy(micPos).add(micDir.clone().multiplyScalar(-0.035)).multiplyScalar(S);
+  ringLed.quaternion.setFromUnitVectors(new V3(0, 0, 1), micDir);
+  g.add(ringLed);
+  const mount = new THREE.Mesh(new THREE.TorusGeometry(u(0.036), u(0.0025), 8, 40), metalDark);
+  mount.position.copy(micPos).add(micDir.clone().multiplyScalar(0.01)).multiplyScalar(S);
+  mount.quaternion.copy(ringLed.quaternion);
+  g.add(mount);
+  const popPos = micPos.clone().add(micDir.clone().multiplyScalar(0.115));
+  const popDisc = new THREE.Mesh(new THREE.CircleGeometry(u(0.048), 40),
+    new THREE.MeshStandardMaterial({ color: 0x0c0c0f, transparent: true, opacity: 0.35, roughness: 0.9, side: THREE.DoubleSide }));
+  popDisc.position.copy(popPos).multiplyScalar(S);
+  popDisc.quaternion.setFromUnitVectors(new V3(0, 0, 1), micDir);
+  g.add(popDisc);
+  const popRim = new THREE.Mesh(new THREE.TorusGeometry(u(0.048), u(0.0025), 8, 40), metalDark);
+  popRim.position.copy(popDisc.position); popRim.quaternion.copy(popDisc.quaternion);
+  g.add(popRim);
+  plight(0xfff1d6, 0.06, micPos.x, micPos.y, micPos.z + 0.05, 0.6);
+
+  /* كوب قهوة سيراميك */
+  const mugPts = [[0, 0], [0.030, 0], [0.032, 0.004], [0.033, 0.07], [0.031, 0.075], [0.028, 0.07], [0.028, 0.01], [0, 0.01]]
+    .map(([r, y]) => new THREE.Vector2(u(r), u(y)));
+  const mug = new THREE.Mesh(new THREE.LatheGeometry(mugPts, 32),
+    mat({ color: 0xefe9df, roughness: 0.3, metalness: 0.05, side: THREE.DoubleSide }));
+  mug.position.set(u(0.38), u(DESK_TOP), u(0.50)); g.add(mug);
+  const coffee = new THREE.Mesh(new THREE.CircleGeometry(u(0.027), 28), mat({ color: 0x3b2314, roughness: 0.15 }));
+  coffee.rotation.x = -Math.PI / 2; coffee.position.set(u(0.38), u(DESK_TOP + 0.064), u(0.50)); g.add(coffee);
+  const handle = new THREE.Mesh(new THREE.TorusGeometry(u(0.02), u(0.005), 8, 20, Math.PI), mat({ color: 0xefe9df, roughness: 0.3 }));
+  handle.position.set(u(0.415), u(DESK_TOP + 0.038), u(0.50)); handle.rotation.z = -Math.PI / 2; g.add(handle);
+  add(new THREE.CylinderGeometry(u(0.05), u(0.05), u(0.004), 28), mat({ color: 0xd9d3c8, roughness: 0.4 }), 0.38, DESK_TOP + 0.002, 0.50);
+
+  /* دفتر ملاحظات + جهاز لوحي مسطح */
+  add(RB(0.13, 0.012, 0.18, 0.003), mat({ color: 0x3a2a1f, roughness: 0.7 }), 0.20, DESK_TOP + 0.006, 0.54).rotation.y = -0.25;
+  add(B(0.008, 0.0125, 0.18), mat({ color: 0x7f1d1d, roughness: 0.6 }), 0.225, DESK_TOP + 0.0065, 0.54).rotation.y = -0.25;
+  add(RB(0.16, 0.007, 0.11, 0.002), mat({ color: 0x0d0d10, roughness: 0.3, metalness: 0.6 }), 0.05, DESK_TOP + 0.0035, 0.58).rotation.y = 0.15;
+  const tabScreen = new THREE.Mesh(new THREE.PlaneGeometry(u(0.145), u(0.098)),
+    new THREE.MeshBasicMaterial({ map: tabletTex, toneMapped: false }));
+  tabScreen.rotation.set(-Math.PI / 2, 0, 0); tabScreen.rotation.z = -0.15;
+  tabScreen.position.set(u(0.05), u(DESK_TOP + 0.0075), u(0.58)); g.add(tabScreen);
+
+  /* ---- 5) الإضاءة السينمائية ---- */
+  const dl = (color, k, x, y, z) => {
+    const l = new THREE.DirectionalLight(color, k);
+    l.position.set(u(x), u(y), u(z));
+    l.target.position.set(0, u(0.95), 0);
+    g.add(l); g.add(l.target);
+    return l;
+  };
+  dl(0xffe0bd, 2.4, 0.9, 1.5, 1.6);     // Key: دافئة على الوجه
+  dl(0xaec8ff, 0.9, -1.2, 1.1, 1.4);    // Fill: باردة خفيفة
+  dl(0x7fd8ff, 2.2, -0.8, 1.6, -1.4);   // Rim: فصل الكتف والشعر (يسار)
+  dl(0xa78bfa, 1.6, 0.9, 1.5, -1.2);    // Rim: بنفسجية (يمين)
+  g.add(new THREE.HemisphereLight(0x2a3350, 0x120d0a, 0.55));
+}
+
+function updateStudio(t, vol) {
+  if (!screenCtx) return;
+  drawScreen(screenCtx, SCREEN_W, SCREEN_H, t, vol);
+  screenTex.needsUpdate = true;
+}
+
+/* ============================ الكاميرا والإضاءة الأساسية ============================ */
+function addBasicLights() {
   const add = (c, i, x, y, z) => { const l = new THREE.DirectionalLight(c, i); l.position.set(x, y, z); scene.add(l); };
   add(0xfff5e6, 2.4, 1.8, 2.5, 3.0);
   add(0xdbeafe, 1.0, -2.2, 1.5, 2.0);
@@ -638,20 +1068,31 @@ function addStudioLights() {
   scene.add(new THREE.AmbientLight(0xffffff, 0.65));
 }
 
+/* إطار ثابت: من فوق الرأس حتى المكتب، بدون زوم */
 function calculateCamera() {
   model.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(model);
   const size = box.getSize(new V3());
   modelCenter = box.getCenter(new V3());
   modelHeight = Math.max(size.y, 0.1);
-  cameraBaseY = box.min.y + modelHeight * 0.68;
-  cameraBaseDistance = modelHeight * 1.35;
-  cameraTargetY = box.min.y + modelHeight * 0.62;
-  camera.position.set(modelCenter.x, cameraBaseY, modelCenter.z + cameraBaseDistance);
+
+  const topY = box.max.y + modelHeight * FRAMING.top;
+  const bottomY = box.min.y + modelHeight * FRAMING.bottom;
+  const visibleH = (topY - bottomY) * 1.06;
+  const distance = (visibleH / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+
+  cameraTargetY = (topY + bottomY) / 2;
+  cameraBaseY = cameraTargetY + modelHeight * FRAMING.lift;
+  cameraBaseDistance = distance;
+
+  camera.position.set(modelCenter.x, cameraBaseY, modelCenter.z + distance);
   camera.lookAt(modelCenter.x, cameraTargetY, modelCenter.z);
+  return { box, size };
 }
 
+/* ثابتة افتراضياً. اجعل CAMERA_MODE = "multi" لتفعيل الزوايا الأربع */
 function updateYouTubeCamera(timeSec) {
+  if (CAMERA_MODE !== "multi") return;
   const interval = 12;
   const shot = Math.floor(timeSec / interval) % 4;
   const zoom = ((timeSec % interval) / interval) * modelHeight * 0.08;
@@ -670,25 +1111,25 @@ window.renderFrame = function (timeSec = 0, deltaSec = 1 / 30, volume = 0) {
     volSm += (volume - volSm) * 0.15;
     volAvg = volAvg * 0.985 + volume * 0.015;
     runScheduler(timeSec, deltaSec, volume);
-    const st = evaluate(timeSec);
-    resetAllBones();
-    applyPose(st.pose);
+    const st = applyBlendedMotion(timeSec, 1);
     updateFace(volume, st.face, st.lipGain);
     if (pen) pen.visible = penVisible;
     updateYouTubeCamera(timeSec);
+    updateStudio(timeSec, volSm);
   }
   renderer.render(scene, camera);
   return renderer.domElement.toDataURL("image/png").split(",")[1];
 };
 
 async function init() {
-  addStudioLights();
+  if (!USE_STUDIO) addBasicLights();
   const gltf = await loader.loadAsync(MODEL_FILE);
   model = gltf.scene;
   scene.add(model);
   registerModelObjects();
   prepareRig();
-  calculateCamera();
+  const { box, size } = calculateCamera();
+  if (USE_STUDIO) buildRealisticYouTubeStudio(box, size);
   createPen();
   modelReady = true;
   window.isModelReady = true;
