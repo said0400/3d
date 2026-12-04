@@ -47,10 +47,18 @@
     const gltfLoader = new GLTFLoader();
     const fbxLoader = new FBXLoader();
 
-    function cleanAnimationClip(clip) {
+    // مطابقة أسماء العظام تلقائياً بين شخصية GLB وحركات Mixamo
+    function cleanAnimationClip(clip, model) {
+      const hasPrefix = !!model.getObjectByName('mixamorigHips') || !!model.getObjectByName('mixamorigHead');
+      
       clip.tracks.forEach((track) => {
-        track.name = track.name.replace(/^mixamorig:?/, '');
+        let cleanName = track.name.replace(':', '');
+        if (!hasPrefix) {
+          cleanName = cleanName.replace(/^mixamorig/, '');
+        }
+        track.name = cleanName;
       });
+      // إزالة حركة انتقال الموقع حتى يبقى المذيع ثابتاً في الكادر
       clip.tracks = clip.tracks.filter(track => !track.name.endsWith('.position'));
       return clip;
     }
@@ -62,6 +70,7 @@
         const model = gltf.scene;
         scene.add(model);
 
+        // ضبط الكاميرا تلقائياً على الصدر والرأس
         const box = new THREE.Box3().setFromObject(model);
         const size = box.getSize(new THREE.Vector3());
         const center = box.getCenter(new THREE.Vector3());
@@ -81,7 +90,7 @@
           console.log('Loading ' + animFiles[i] + '...');
           const fbx = await fbxLoader.loadAsync(animFiles[i]);
           if (fbx.animations && fbx.animations.length > 0) {
-            const clip = cleanAnimationClip(fbx.animations[0]);
+            const clip = cleanAnimationClip(fbx.animations[0], model);
             const action = mixer.clipAction(clip);
             actions.push(action);
           }
@@ -110,6 +119,7 @@
     window.renderFrame = (timeSec, deltaSec, volume) => {
       if (mixer) {
         mixer.update(deltaSec);
+        // تبديل حركة اليدين كل 7 ثوانٍ بنعومة
         if (actions.length > 1 && timeSec - lastSwitchTime > 7.0) {
           const prevAction = actions[currentActionIndex];
           currentActionIndex = (currentActionIndex + 1) % actions.length;
@@ -120,15 +130,18 @@
         }
       }
 
+      // 1. حركة الفم والشفاه مع الصوت
       setMorph('jawOpen', volume * 0.85);
       setMorph('mouthFunnel', volume * 0.25);
       setMorph('mouthSmileLeft', 0.15 + volume * 0.15);
       setMorph('mouthSmileRight', 0.15 + volume * 0.15);
 
+      // 2. حركة الحواجب مع نبرة الصوت
       setMorph('browInnerUp', volume * 0.45);
       setMorph('browOuterUpLeft', volume * 0.25);
       setMorph('browOuterUpRight', volume * 0.25);
 
+      // 3. رمش العينين التلقائي كل 3.5 ثوانٍ
       const blinkCycle = timeSec % 3.5;
       let blinkVal = 0;
       if (blinkCycle > 3.3 && blinkCycle < 3.45) {
