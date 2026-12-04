@@ -9,6 +9,7 @@ on:
       - "index.html"
       - "render.js"
       - "avatar.glb"
+      - "the_small_drawing_room.glb"
       - "timeline.json"
       - "package.json"
       - ".github/workflows/auto-render.yml"
@@ -62,6 +63,7 @@ jobs:
           test -f index.html
           test -f render.js
           test -f avatar.glb
+          test -f the_small_drawing_room.glb
           find . -maxdepth 1 -type f -name "voice.*" | grep -q .
           node --check render.js
 
@@ -80,6 +82,14 @@ jobs:
           FRAME_COUNT=$(find frames -maxdepth 1 -type f -name "frame_*.png" | wc -l)
           echo "Rendered frames: ${FRAME_COUNT}"
           test "${FRAME_COUNT}" -gt 0
+
+      - name: Upload first frame preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: First-Frame-Preview
+          path: frames/frame_00000.png
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Compile final YouTube MP4
         shell: bash
