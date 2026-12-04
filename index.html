@@ -19,38 +19,54 @@
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 
-    const width = 1080, height = 1920;
+    // مقاس اليوتيوب العرضي Full HD
+    const width = 1920, height = 1080;
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(32, width / height, 0.1, 100);
+    const camera = new THREE.PerspectiveCamera(30, width / height, 0.1, 100);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
     document.body.appendChild(renderer.domElement);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.5);
-    keyLight.position.set(1.5, 2.5, 3);
+    // إضاءة استوديو احترافية ثلاثية النقاط
+    const keyLight = new THREE.DirectionalLight(0xfff5e6, 2.4);
+    keyLight.position.set(1.8, 2.5, 3.0);
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xe0f2fe, 1.0);
-    fillLight.position.set(-2, 1.5, 2);
+    const fillLight = new THREE.DirectionalLight(0xdbeafe, 1.0);
+    fillLight.position.set(-2.2, 1.5, 2.0);
     scene.add(fillLight);
-    scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 2.2);
+    rimLight.position.set(0, 2.2, -2.5);
+    scene.add(rimLight);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.65));
 
     let mixer = null;
-    const actions = [];
+    let introAction = null;
+    let introFinished = false;
+    const talkActions = [];
     let currentActionIndex = 0;
-    let lastSwitchTime = 0;
+    let lastAnimSwitchTime = 0;
+
     const morphMeshes = [];
+    let leftArmBone = null, rightArmBone = null;
+    let leftShoulder = null, rightShoulder = null;
+
+    let camCenter = new THREE.Vector3();
+    let camBaseY = 1.5;
+    let camBaseDist = 1.8;
     window.isModelReady = false;
 
     const gltfLoader = new GLTFLoader();
     const fbxLoader = new FBXLoader();
 
-    // مطابقة أسماء العظام تلقائياً بين شخصية GLB وحركات Mixamo
     function cleanAnimationClip(clip, model) {
       const hasPrefix = !!model.getObjectByName('mixamorigHips') || !!model.getObjectByName('mixamorigHead');
-      
       clip.tracks.forEach((track) => {
         let cleanName = track.name.replace(':', '');
         if (!hasPrefix) {
@@ -58,9 +74,21 @@
         }
         track.name = cleanName;
       });
-      // إزالة حركة انتقال الموقع حتى يبقى المذيع ثابتاً في الكادر
       clip.tracks = clip.tracks.filter(track => !track.name.endsWith('.position'));
       return clip;
+    }
+
+    async function tryLoadAnim(filename, model) {
+      try {
+        const fbx = await fbxLoader.loadAsync(filename);
+        if (fbx.animations && fbx.animations.length > 0) {
+          const clip = cleanAnimationClip(fbx.animations[0], model);
+          return mixer.clipAction(clip);
+        }
+      } catch (e) {
+        console.log(`Optional animation ${filename} not found, skipping.`);
+      }
+      return null;
     }
 
     async function init() {
@@ -70,12 +98,11 @@
         const model = gltf.scene;
         scene.add(model);
 
-        // ضبط الكاميرا تلقائياً على الصدر والرأس
         const box = new THREE.Box3().setFromObject(model);
         const size = box.getSize(new THREE.Vector3());
-        const center = box.getCenter(new THREE.Vector3());
-        camera.position.set(center.x, box.min.y + size.y * 0.82, size.y * 1.15);
-        camera.lookAt(center.x, box.min.y + size.y * 0.80, center.z);
+        camCenter = box.getCenter(new THREE.Vector3());
+        camBaseY = box.min.y + size.y * 0.81;
+        camBaseDist = size.y * 0.95;
 
         model.traverse((child) => {
           if (child.isMesh && child.morphTargetDictionary) {
@@ -83,23 +110,35 @@
           }
         });
 
-        mixer = new THREE.AnimationMixer(model);
-        const animFiles = ['talk1.fbx', 'talk2.fbx', 'talk3.fbx'];
+        leftShoulder = model.getObjectByName('mixamorigLeftShoulder') || model.getObjectByName('LeftShoulder');
+        rightShoulder = model.getObjectByName('mixamorigRightShoulder') || model.getObjectByName('RightShoulder');
+        leftArmBone = model.getObjectByName('mixamorigLeftArm') || model.getObjectByName('LeftArm');
+        rightArmBone = model.getObjectByName('mixamorigRightArm') || model.getObjectByName('RightArm');
 
-        for (let i = 0; i < animFiles.length; i++) {
-          console.log('Loading ' + animFiles[i] + '...');
-          const fbx = await fbxLoader.loadAsync(animFiles[i]);
-          if (fbx.animations && fbx.animations.length > 0) {
-            const clip = cleanAnimationClip(fbx.animations[0], model);
-            const action = mixer.clipAction(clip);
-            actions.push(action);
-          }
+        mixer = new THREE.AnimationMixer(model);
+
+        // 1. تحميل حركة الترحيب (اختيارية)
+        introAction = await tryLoadAnim('intro.fbx', model);
+
+        // 2. تحميل حركات الشرح والكلام
+        const animFiles = ['talk1.fbx', 'talk2.fbx', 'talk3.fbx'];
+        for (const file of animFiles) {
+          const act = await tryLoadAnim(file, model);
+          if (act) talkActions.push(act);
         }
 
-        if (actions.length > 0) actions[0].play();
+        // البدء بحركة الترحيب إن وجدت، أو حركة الشرح الأولى مباشرة
+        if (introAction) {
+          introAction.setLoop(THREE.LoopOnce);
+          introAction.clampWhenFinished = true;
+          introAction.play();
+        } else if (talkActions.length > 0) {
+          introFinished = true;
+          talkActions[0].play();
+        }
 
         renderer.render(scene, camera);
-        console.log('Model and animations ready!');
+        console.log('YouTube Studio Scene Ready!');
         window.isModelReady = true;
       } catch (err) {
         console.error('INIT_ERROR:', err.message || err);
@@ -116,32 +155,96 @@
       }
     }
 
+    // مخرج الكاميرات: 4 زوايا احترافية تتبدل كل 12 ثانية
+    function updateYouTubeCameras(timeSec) {
+      const switchInterval = 12.0;
+      const shotIndex = Math.floor(timeSec / switchInterval) % 4;
+      const shotProgress = (timeSec % switchInterval) / switchInterval;
+      const smoothZoom = shotProgress * 0.12;
+
+      if (shotIndex === 0) {
+        // الكاميرا 1: أمامية متوسطة
+        camera.position.set(camCenter.x, camBaseY, camBaseDist - smoothZoom);
+        camera.lookAt(camCenter.x, camBaseY - 0.02, camCenter.z);
+      } else if (shotIndex === 1) {
+        // الكاميرا 2: نصف الجانب الأيمن
+        const angle = 0.48;
+        const dist = (camBaseDist * 0.92) - smoothZoom;
+        camera.position.set(
+          camCenter.x + Math.sin(angle) * dist,
+          camBaseY + 0.02,
+          camCenter.z + Math.cos(angle) * dist
+        );
+        camera.lookAt(camCenter.x, camBaseY - 0.01, camCenter.z);
+      } else if (shotIndex === 2) {
+        // الكاميرا 3: نصف الجانب الأيسر
+        const angle = -0.48;
+        const dist = (camBaseDist * 0.92) - smoothZoom;
+        camera.position.set(
+          camCenter.x + Math.sin(angle) * dist,
+          camBaseY + 0.02,
+          camCenter.z + Math.cos(angle) * dist
+        );
+        camera.lookAt(camCenter.x, camBaseY - 0.01, camCenter.z);
+      } else {
+        // الكاميرا 4: لقطة مقربة للوجه
+        const dist = (camBaseDist * 0.72) - (smoothZoom * 0.5);
+        camera.position.set(camCenter.x, camBaseY + 0.05, dist);
+        camera.lookAt(camCenter.x, camBaseY + 0.04, camCenter.z);
+      }
+    }
+
     window.renderFrame = (timeSec, deltaSec, volume) => {
       if (mixer) {
         mixer.update(deltaSec);
-        // تبديل حركة اليدين كل 7 ثوانٍ بنعومة
-        if (actions.length > 1 && timeSec - lastSwitchTime > 7.0) {
-          const prevAction = actions[currentActionIndex];
-          currentActionIndex = (currentActionIndex + 1) % actions.length;
-          const nextAction = actions[currentActionIndex];
-          nextAction.reset().play();
-          prevAction.crossFadeTo(nextAction, 0.8, true);
-          lastSwitchTime = timeSec;
+
+        // الانتقال من حركة الترحيب إلى حركات الشرح بعد 3.5 ثوانٍ
+        if (!introFinished && introAction && timeSec >= 3.5) {
+          introFinished = true;
+          if (talkActions.length > 0) {
+            talkActions[0].reset().play();
+            introAction.crossFadeTo(talkActions[0], 1.0, true);
+            lastAnimSwitchTime = timeSec;
+          }
+        }
+
+        // تبديل حركات الشرح كل 10 ثوانٍ بنعومة
+        if (introFinished && talkActions.length > 1 && timeSec - lastAnimSwitchTime > 10.0) {
+          const prevAction = talkActions[currentActionIndex];
+          currentActionIndex = (currentActionIndex + 1) % talkActions.length;
+          const nextAction = talkActions[currentActionIndex];
+          nextAction.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
+          prevAction.crossFadeTo(nextAction, 1.5, true);
+          lastAnimSwitchTime = timeSec;
         }
       }
 
-      // 1. حركة الفم والشفاه مع الصوت
-      setMorph('jawOpen', volume * 0.85);
-      setMorph('mouthFunnel', volume * 0.25);
-      setMorph('mouthSmileLeft', 0.15 + volume * 0.15);
-      setMorph('mouthSmileRight', 0.15 + volume * 0.15);
+      // منع تداخل اليدين مع الملابس نهائياً
+      if (leftShoulder && rightShoulder) {
+        leftShoulder.rotation.z -= 0.08;
+        rightShoulder.rotation.z += 0.08;
+      }
+      if (leftArmBone && rightArmBone) {
+        leftArmBone.rotation.z += 0.18;
+        rightArmBone.rotation.z -= 0.18;
+        leftArmBone.rotation.x += 0.10;
+        rightArmBone.rotation.x += 0.10;
+      }
 
-      // 2. حركة الحواجب مع نبرة الصوت
-      setMorph('browInnerUp', volume * 0.45);
-      setMorph('browOuterUpLeft', volume * 0.25);
-      setMorph('browOuterUpRight', volume * 0.25);
+      updateYouTubeCameras(timeSec);
 
-      // 3. رمش العينين التلقائي كل 3.5 ثوانٍ
+      // حركة الفم والشفاه مع الصوت
+      setMorph('jawOpen', volume * 0.62);
+      setMorph('mouthFunnel', volume * 0.16);
+      setMorph('mouthSmileLeft', 0.12 + volume * 0.10);
+      setMorph('mouthSmileRight', 0.12 + volume * 0.10);
+
+      // حركة الحواجب
+      setMorph('browInnerUp', volume * 0.35);
+      setMorph('browOuterUpLeft', 0.20);
+      setMorph('browOuterUpRight', 0.20);
+
+      // رمش العينين التلقائي
       const blinkCycle = timeSec % 3.5;
       let blinkVal = 0;
       if (blinkCycle > 3.3 && blinkCycle < 3.45) {
