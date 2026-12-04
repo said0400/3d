@@ -1,263 +1,1038 @@
 <!DOCTYPE html>
-<html>
+<html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8">
-  <style>body { margin: 0; overflow: hidden; background: #00ff00; }</style>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <title>Avatar Motion Renderer</title>
+
+  <style>
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #00ff00;
+    }
+
+    body {
+      font-family: Arial, Tahoma, sans-serif;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
 </head>
+
 <body>
   <script type="importmap">
     {
       "imports": {
-        "three": "/node_modules/three/build/three.module.js",
-        "three/addons/": "/node_modules/three/examples/jsm/"
+        "three": "./node_modules/three/build/three.module.js",
+        "three/addons/": "./node_modules/three/examples/jsm/"
       }
     }
   </script>
 
   <script type="module">
-    import * as THREE from 'three';
-    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-    import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+    import * as THREE from "three";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-    // مقاس اليوتيوب العرضي Full HD
-    const width = 1920, height = 1080;
+    const MODEL_FILE = "avatar.glb";
+
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(30, width / height, 0.1, 100);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
-    renderer.setSize(width, height);
+    /*
+      الخلفية الخضراء مناسبة لـ Chroma Key.
+      غيّرها إلى 0x0b1020 إذا لم تكن تريد خلفية خضراء.
+    */
+    scene.background = new THREE.Color(0x00ff00);
+
+    const camera = new THREE.PerspectiveCamera(
+      30,
+      window.innerWidth / window.innerHeight,
+      0.01,
+      1000
+    );
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      preserveDrawingBuffer: true,
+      alpha: false
+    });
+
+    renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio, 2)
+    );
+
+    renderer.setSize(
+      window.innerWidth,
+      window.innerHeight,
+      false
+    );
+
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
+
     document.body.appendChild(renderer.domElement);
 
-    // إضاءة استوديو احترافية ثلاثية النقاط
-    const keyLight = new THREE.DirectionalLight(0xfff5e6, 2.4);
-    keyLight.position.set(1.8, 2.5, 3.0);
-    scene.add(keyLight);
+    const loader = new GLTFLoader();
 
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 1.0);
-    fillLight.position.set(-2.2, 1.5, 2.0);
-    scene.add(fillLight);
+    let model = null;
+    let modelReady = false;
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 2.2);
-    rimLight.position.set(0, 2.2, -2.5);
-    scene.add(rimLight);
-
-    scene.add(new THREE.AmbientLight(0xffffff, 0.65));
-
-    let mixer = null;
-    let introAction = null;
-    let introFinished = false;
-    const talkActions = [];
-    let currentActionIndex = 0;
-    let lastAnimSwitchTime = 0;
-
+    const bones = new Map();
+    const initialBoneRotations = new Map();
     const morphMeshes = [];
-    let leftArmBone = null, rightArmBone = null;
-    let leftShoulder = null, rightShoulder = null;
 
-    let camCenter = new THREE.Vector3();
-    let camBaseY = 1.5;
-    let camBaseDist = 1.8;
-    window.isModelReady = false;
+    let modelCenter = new THREE.Vector3();
+    let modelHeight = 2;
+    let cameraBaseY = 1.2;
+    let cameraBaseDistance = 3;
+    let cameraTargetY = 1.2;
 
-    const gltfLoader = new GLTFLoader();
-    const fbxLoader = new FBXLoader();
+    let currentMotion = "idle";
+    let previousMotion = "idle";
 
-    function cleanAnimationClip(clip, model) {
-      const hasPrefix = !!model.getObjectByName('mixamorigHips') || !!model.getObjectByName('mixamorigHead');
-      clip.tracks.forEach((track) => {
-        let cleanName = track.name.replace(':', '');
-        if (!hasPrefix) {
-          cleanName = cleanName.replace(/^mixamorig/, '');
+    let currentMotionStart = 0;
+    let previousMotionStart = 0;
+    let blendStartTime = 0;
+
+    const BLEND_DURATION = 0.45;
+
+    /*
+      أسماء العظام مطابقة لملف avatar.glb.
+    */
+    const BONE_NAMES = {
+      spine: "mixamorig:Spine",
+      spine1: "mixamorig:Spine1",
+      spine2: "mixamorig:Spine2",
+
+      neck: "mixamorig:Neck",
+      head: "mixamorig:Head",
+
+      leftShoulder: "mixamorig:LeftShoulder",
+      leftArm: "mixamorig:LeftArm",
+      leftForeArm: "mixamorig:LeftForeArm",
+      leftHand: "mixamorig:LeftHand",
+
+      rightShoulder: "mixamorig:RightShoulder",
+      rightArm: "mixamorig:RightArm",
+      rightForeArm: "mixamorig:RightForeArm",
+      rightHand: "mixamorig:RightHand",
+
+      leftEye: "LeftEye",
+      rightEye: "RightEye"
+    };
+
+    /*
+      كل إطار حركة بهذا الشكل:
+
+      [الزمن بالثواني، [دوران X، دوران Y، دوران Z]]
+
+      جميع الزوايا بالدرجات.
+    */
+    const MOTIONS = {
+      idle: {
+        duration: 5,
+
+        frames: {
+          spine2: [
+            [0.0, [0, 0, 0]],
+            [1.25, [0, 0, 1]],
+            [2.5, [0, 0, 0]],
+            [3.75, [0, 0, -0.8]],
+            [5.0, [0, 0, 0]]
+          ],
+
+          neck: [
+            [0.0, [0, 0, 0]],
+            [1.25, [0, 0, -0.2]],
+            [2.5, [0, 0, 0]],
+            [3.75, [0, 0, 0.2]],
+            [5.0, [0, 0, 0]]
+          ],
+
+          head: [
+            [0.0, [0, 0, 0]],
+            [1.25, [0, 0, 0.3]],
+            [2.5, [0, 0, 0]],
+            [3.75, [0, 0, -0.3]],
+            [5.0, [0, 0, 0]]
+          ]
         }
-        track.name = cleanName;
-      });
-      clip.tracks = clip.tracks.filter(track => !track.name.endsWith('.position'));
-      return clip;
+      },
+
+      explain: {
+        duration: 4,
+
+        frames: {
+          leftArm: [
+            [0.0, [0, 0, 0]],
+            [0.7, [0, -7, -5]],
+            [1.8, [0, -7, -5]],
+            [2.8, [0, 0, 0]],
+            [4.0, [0, 0, 0]]
+          ],
+
+          leftForeArm: [
+            [0.0, [0, 0, 0]],
+            [0.7, [0, 14, 0]],
+            [1.8, [0, 14, 0]],
+            [2.8, [0, 0, 0]],
+            [4.0, [0, 0, 0]]
+          ],
+
+          rightArm: [
+            [0.0, [0, 0, 0]],
+            [1.0, [0, 8, 5]],
+            [2.0, [0, 8, 5]],
+            [3.0, [0, 0, 0]],
+            [4.0, [0, 0, 0]]
+          ],
+
+          rightForeArm: [
+            [0.0, [0, 0, 0]],
+            [1.0, [0, -15, 0]],
+            [2.0, [0, -15, 0]],
+            [3.0, [0, 0, 0]],
+            [4.0, [0, 0, 0]]
+          ],
+
+          head: [
+            [0.0, [0, 0, 0]],
+            [1.2, [0, 0, 2]],
+            [2.2, [0, 0, -2]],
+            [3.3, [0, 0, 1]],
+            [4.0, [0, 0, 0]]
+          ]
+        }
+      },
+
+      point: {
+        duration: 3.2,
+
+        frames: {
+          rightArm: [
+            [0.0, [0, 0, 0]],
+            [0.65, [0, -28, 18]],
+            [1.8, [0, -28, 18]],
+            [2.7, [0, 0, 0]],
+            [3.2, [0, 0, 0]]
+          ],
+
+          rightForeArm: [
+            [0.0, [0, 0, 0]],
+            [0.65, [0, -42, 0]],
+            [1.8, [0, -42, 0]],
+            [2.7, [0, 0, 0]],
+            [3.2, [0, 0, 0]]
+          ],
+
+          rightHand: [
+            [0.0, [0, 0, 0]],
+            [0.65, [0, 0, 10]],
+            [1.8, [0, 0, 10]],
+            [2.7, [0, 0, 0]],
+            [3.2, [0, 0, 0]]
+          ],
+
+          head: [
+            [0.0, [0, 0, 0]],
+            [0.7, [0, -2, 3]],
+            [1.8, [0, -2, 3]],
+            [2.7, [0, 0, 0]],
+            [3.2, [0, 0, 0]]
+          ]
+        }
+      },
+
+      think: {
+        duration: 4.2,
+
+        frames: {
+          head: [
+            [0.0, [0, 0, 0]],
+            [0.7, [-10, 0, 8]],
+            [2.8, [-10, 0, 8]],
+            [3.8, [0, 0, 0]],
+            [4.2, [0, 0, 0]]
+          ],
+
+          neck: [
+            [0.0, [0, 0, 0]],
+            [0.7, [-3, 0, 3]],
+            [2.8, [-3, 0, 3]],
+            [3.8, [0, 0, 0]],
+            [4.2, [0, 0, 0]]
+          ],
+
+          spine2: [
+            [0.0, [0, 0, 0]],
+            [0.7, [2, 0, 0]],
+            [2.8, [2, 0, 0]],
+            [3.8, [0, 0, 0]],
+            [4.2, [0, 0, 0]]
+          ]
+        }
+      },
+
+      leanForward: {
+        duration: 3.4,
+
+        frames: {
+          spine: [
+            [0.0, [0, 0, 0]],
+            [0.7, [-3, 0, 0]],
+            [1.8, [-3, 0, 0]],
+            [2.8, [0, 0, 0]],
+            [3.4, [0, 0, 0]]
+          ],
+
+          spine1: [
+            [0.0, [0, 0, 0]],
+            [0.7, [-4, 0, 0]],
+            [1.8, [-4, 0, 0]],
+            [2.8, [0, 0, 0]],
+            [3.4, [0, 0, 0]]
+          ],
+
+          spine2: [
+            [0.0, [0, 0, 0]],
+            [0.7, [-5, 0, 0]],
+            [1.8, [-5, 0, 0]],
+            [2.8, [0, 0, 0]],
+            [3.4, [0, 0, 0]]
+          ],
+
+          neck: [
+            [0.0, [0, 0, 0]],
+            [0.7, [1, 0, 0]],
+            [1.8, [1, 0, 0]],
+            [2.8, [0, 0, 0]],
+            [3.4, [0, 0, 0]]
+          ]
+        }
+      },
+
+      emphasis: {
+        duration: 3,
+
+        frames: {
+          spine2: [
+            [0.0, [0, 0, 0]],
+            [0.65, [-4, 0, 0]],
+            [1.6, [-4, 0, 0]],
+            [2.5, [0, 0, 0]],
+            [3.0, [0, 0, 0]]
+          ],
+
+          rightArm: [
+            [0.0, [0, 0, 0]],
+            [0.65, [0, -12, 10]],
+            [1.6, [0, -12, 10]],
+            [2.5, [0, 0, 0]],
+            [3.0, [0, 0, 0]]
+          ],
+
+          rightForeArm: [
+            [0.0, [0, 0, 0]],
+            [0.65, [0, -25, 0]],
+            [1.6, [0, -25, 0]],
+            [2.5, [0, 0, 0]],
+            [3.0, [0, 0, 0]]
+          ],
+
+          head: [
+            [0.0, [0, 0, 0]],
+            [0.65, [0, 0, -2]],
+            [1.6, [0, 0, -2]],
+            [2.5, [0, 0, 0]],
+            [3.0, [0, 0, 0]]
+          ]
+        }
+      }
+    };
+
+    function addStudioLights() {
+      const keyLight = new THREE.DirectionalLight(
+        0xfff5e6,
+        2.4
+      );
+
+      keyLight.position.set(1.8, 2.5, 3.0);
+      scene.add(keyLight);
+
+      const fillLight = new THREE.DirectionalLight(
+        0xdbeafe,
+        1.0
+      );
+
+      fillLight.position.set(-2.2, 1.5, 2.0);
+      scene.add(fillLight);
+
+      const rimLight = new THREE.DirectionalLight(
+        0x38bdf8,
+        2.2
+      );
+
+      rimLight.position.set(0, 2.2, -2.5);
+      scene.add(rimLight);
+
+      const ambientLight = new THREE.AmbientLight(
+        0xffffff,
+        0.65
+      );
+
+      scene.add(ambientLight);
     }
 
-    async function tryLoadAnim(filename, model) {
-      try {
-        const fbx = await fbxLoader.loadAsync(filename);
-        if (fbx.animations && fbx.animations.length > 0) {
-          const clip = cleanAnimationClip(fbx.animations[0], model);
-          return mixer.clipAction(clip);
+    function registerModelObjects() {
+      bones.clear();
+      initialBoneRotations.clear();
+      morphMeshes.length = 0;
+
+      model.traverse((object) => {
+        if (object.isBone) {
+          bones.set(object.name, object);
+
+          initialBoneRotations.set(
+            object.name,
+            object.quaternion.clone()
+          );
         }
-      } catch (e) {
-        console.log(`Optional animation ${filename} not found, skipping.`);
+
+        if (
+          object.isMesh &&
+          object.morphTargetDictionary &&
+          object.morphTargetInfluences
+        ) {
+          morphMeshes.push(object);
+        }
+      });
+    }
+
+    function findBone(shortName) {
+      const fullName = BONE_NAMES[shortName];
+
+      if (!fullName) {
+        return null;
       }
+
+      return bones.get(fullName) || null;
+    }
+
+    function findMorphKey(mesh, wantedName) {
+      if (!mesh.morphTargetDictionary) {
+        return null;
+      }
+
+      const wanted = wantedName
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, "");
+
+      const names = Object.keys(
+        mesh.morphTargetDictionary
+      );
+
+      for (const name of names) {
+        const normalized = name
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "");
+
+        if (
+          normalized === wanted ||
+          normalized.includes(wanted) ||
+          wanted.includes(normalized)
+        ) {
+          return name;
+        }
+      }
+
       return null;
     }
 
-    async function init() {
-      try {
-        console.log('Loading avatar.glb...');
-        const gltf = await gltfLoader.loadAsync('avatar.glb');
-        const model = gltf.scene;
-        scene.add(model);
-
-        const box = new THREE.Box3().setFromObject(model);
-        const size = box.getSize(new THREE.Vector3());
-        camCenter = box.getCenter(new THREE.Vector3());
-        camBaseY = box.min.y + size.y * 0.81;
-        camBaseDist = size.y * 0.95;
-
-        model.traverse((child) => {
-          if (child.isMesh && child.morphTargetDictionary) {
-            morphMeshes.push(child);
-          }
-        });
-
-        leftShoulder = model.getObjectByName('mixamorigLeftShoulder') || model.getObjectByName('LeftShoulder');
-        rightShoulder = model.getObjectByName('mixamorigRightShoulder') || model.getObjectByName('RightShoulder');
-        leftArmBone = model.getObjectByName('mixamorigLeftArm') || model.getObjectByName('LeftArm');
-        rightArmBone = model.getObjectByName('mixamorigRightArm') || model.getObjectByName('RightArm');
-
-        mixer = new THREE.AnimationMixer(model);
-
-        // 1. تحميل حركة الترحيب (اختيارية)
-        introAction = await tryLoadAnim('intro.fbx', model);
-
-        // 2. تحميل حركات الشرح والكلام
-        const animFiles = ['talk1.fbx', 'talk2.fbx', 'talk3.fbx'];
-        for (const file of animFiles) {
-          const act = await tryLoadAnim(file, model);
-          if (act) talkActions.push(act);
-        }
-
-        // البدء بحركة الترحيب إن وجدت، أو حركة الشرح الأولى مباشرة
-        if (introAction) {
-          introAction.setLoop(THREE.LoopOnce);
-          introAction.clampWhenFinished = true;
-          introAction.play();
-        } else if (talkActions.length > 0) {
-          introFinished = true;
-          talkActions[0].play();
-        }
-
-        renderer.render(scene, camera);
-        console.log('YouTube Studio Scene Ready!');
-        window.isModelReady = true;
-      } catch (err) {
-        console.error('INIT_ERROR:', err.message || err);
-      }
-    }
-
     function setMorph(name, value) {
+      const safeValue = THREE.MathUtils.clamp(
+        Number(value) || 0,
+        0,
+        1
+      );
+
       for (const mesh of morphMeshes) {
-        const dict = mesh.morphTargetDictionary;
-        const key = Object.keys(dict).find(k => k.toLowerCase() === name.toLowerCase());
-        if (key !== undefined) {
-          mesh.morphTargetInfluences[dict[key]] = value;
+        const key = findMorphKey(mesh, name);
+
+        if (!key) {
+          continue;
+        }
+
+        const index =
+          mesh.morphTargetDictionary[key];
+
+        mesh.morphTargetInfluences[index] =
+          safeValue;
+      }
+    }
+
+    function resetAllBones() {
+      for (const [name, bone] of bones) {
+        const initial =
+          initialBoneRotations.get(name);
+
+        if (initial) {
+          bone.quaternion.copy(initial);
         }
       }
     }
 
-    // مخرج الكاميرات: 4 زوايا احترافية تتبدل كل 12 ثانية
-    function updateYouTubeCameras(timeSec) {
-      const switchInterval = 12.0;
-      const shotIndex = Math.floor(timeSec / switchInterval) % 4;
-      const shotProgress = (timeSec % switchInterval) / switchInterval;
-      const smoothZoom = shotProgress * 0.12;
+    function interpolateFrames(frames, time) {
+      if (!frames || frames.length === 0) {
+        return [0, 0, 0];
+      }
+
+      if (time <= frames[0][0]) {
+        return frames[0][1].slice();
+      }
+
+      const last =
+        frames[frames.length - 1];
+
+      if (time >= last[0]) {
+        return last[1].slice();
+      }
+
+      for (let i = 0; i < frames.length - 1; i++) {
+        const current = frames[i];
+        const next = frames[i + 1];
+
+        if (
+          time >= current[0] &&
+          time <= next[0]
+        ) {
+          const duration =
+            next[0] - current[0];
+
+          let progress =
+            (time - current[0]) /
+            duration;
+
+          progress = THREE.MathUtils.smoothstep(
+            progress,
+            0,
+            1
+          );
+
+          return [
+            THREE.MathUtils.lerp(
+              current[1][0],
+              next[1][0],
+              progress
+            ),
+
+            THREE.MathUtils.lerp(
+              current[1][1],
+              next[1][1],
+              progress
+            ),
+
+            THREE.MathUtils.lerp(
+              current[1][2],
+              next[1][2],
+              progress
+            )
+          ];
+        }
+      }
+
+      return [0, 0, 0];
+    }
+
+    function getMotionPose(
+      motionName,
+      localTime,
+      intensity
+    ) {
+      const motion = MOTIONS[motionName];
+      const pose = new Map();
+
+      if (!motion) {
+        return pose;
+      }
+
+      let time =
+        localTime % motion.duration;
+
+      if (time < 0) {
+        time += motion.duration;
+      }
+
+      for (const [
+        shortBoneName,
+        frames
+      ] of Object.entries(motion.frames)) {
+        const rotation =
+          interpolateFrames(frames, time);
+
+        pose.set(
+          shortBoneName,
+          rotation.map((value) => {
+            return value * intensity;
+          })
+        );
+      }
+
+      return pose;
+    }
+
+    function applyBlendedMotion(
+      timeSec,
+      intensity = 1
+    ) {
+      if (!modelReady) {
+        return;
+      }
+
+      resetAllBones();
+
+      const currentPose =
+        getMotionPose(
+          currentMotion,
+          timeSec - currentMotionStart,
+          intensity
+        );
+
+      const previousPose =
+        getMotionPose(
+          previousMotion,
+          timeSec - previousMotionStart,
+          intensity
+        );
+
+      let blend =
+        (timeSec - blendStartTime) /
+        BLEND_DURATION;
+
+      blend = THREE.MathUtils.clamp(
+        blend,
+        0,
+        1
+      );
+
+      blend = THREE.MathUtils.smoothstep(
+        blend,
+        0,
+        1
+      );
+
+      const allBones = new Set([
+        ...previousPose.keys(),
+        ...currentPose.keys()
+      ]);
+
+      for (const shortBoneName of allBones) {
+        const bone =
+          findBone(shortBoneName);
+
+        if (!bone) {
+          continue;
+        }
+
+        const from =
+          previousPose.get(
+            shortBoneName
+          ) || [0, 0, 0];
+
+        const to =
+          currentPose.get(
+            shortBoneName
+          ) || [0, 0, 0];
+
+        const x = THREE.MathUtils.degToRad(
+          THREE.MathUtils.lerp(
+            from[0],
+            to[0],
+            blend
+          )
+        );
+
+        const y = THREE.MathUtils.degToRad(
+          THREE.MathUtils.lerp(
+            from[1],
+            to[1],
+            blend
+          )
+        );
+
+        const z = THREE.MathUtils.degToRad(
+          THREE.MathUtils.lerp(
+            from[2],
+            to[2],
+            blend
+          )
+        );
+
+        const deltaQuaternion =
+          new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(
+              x,
+              y,
+              z,
+              "XYZ"
+            )
+          );
+
+        const initial =
+          initialBoneRotations.get(
+            bone.name
+          );
+
+        if (initial) {
+          bone.quaternion
+            .copy(initial)
+            .multiply(deltaQuaternion);
+        }
+      }
+    }
+
+    function changeMotion(
+      nextMotion,
+      timeSec
+    ) {
+      if (!MOTIONS[nextMotion]) {
+        return;
+      }
+
+      if (nextMotion === currentMotion) {
+        return;
+      }
+
+      previousMotion = currentMotion;
+      previousMotionStart =
+        currentMotionStart;
+
+      currentMotion = nextMotion;
+      currentMotionStart = timeSec;
+
+      blendStartTime = timeSec;
+    }
+
+    function chooseAutomaticMotion(timeSec) {
+      const cycle =
+        timeSec % 16;
+
+      if (cycle < 5) {
+        return "explain";
+      }
+
+      if (cycle < 8.5) {
+        return "point";
+      }
+
+      if (cycle < 12.5) {
+        return "think";
+      }
+
+      return "emphasis";
+    }
+
+    function calculateCamera() {
+      if (!model) {
+        return;
+      }
+
+      const box =
+        new THREE.Box3().setFromObject(model);
+
+      const size =
+        box.getSize(new THREE.Vector3());
+
+      modelCenter =
+        box.getCenter(new THREE.Vector3());
+
+      modelHeight =
+        Math.max(size.y, 0.1);
+
+      cameraBaseY =
+        box.min.y + modelHeight * 0.68;
+
+      cameraBaseDistance =
+        modelHeight * 1.35;
+
+      /*
+        نقطة النظر ثابتة بين setupCamera
+        و updateYouTubeCamera.
+      */
+      cameraTargetY =
+        box.min.y + modelHeight * 0.62;
+
+      camera.position.set(
+        modelCenter.x,
+        cameraBaseY,
+        modelCenter.z + cameraBaseDistance
+      );
+
+      camera.lookAt(
+        modelCenter.x,
+        cameraTargetY,
+        modelCenter.z
+      );
+    }
+
+    function updateYouTubeCamera(timeSec) {
+      if (!model) {
+        return;
+      }
+
+      const interval = 12;
+      const shotIndex =
+        Math.floor(timeSec / interval) % 4;
+
+      const progress =
+        (timeSec % interval) / interval;
+
+      const zoom =
+        progress * modelHeight * 0.08;
+
+      let angle = 0;
+      let distance = cameraBaseDistance;
+      let height = cameraBaseY;
 
       if (shotIndex === 0) {
-        // الكاميرا 1: أمامية متوسطة
-        camera.position.set(camCenter.x, camBaseY, camBaseDist - smoothZoom);
-        camera.lookAt(camCenter.x, camBaseY - 0.02, camCenter.z);
-      } else if (shotIndex === 1) {
-        // الكاميرا 2: نصف الجانب الأيمن
-        const angle = 0.48;
-        const dist = (camBaseDist * 0.92) - smoothZoom;
-        camera.position.set(
-          camCenter.x + Math.sin(angle) * dist,
-          camBaseY + 0.02,
-          camCenter.z + Math.cos(angle) * dist
-        );
-        camera.lookAt(camCenter.x, camBaseY - 0.01, camCenter.z);
-      } else if (shotIndex === 2) {
-        // الكاميرا 3: نصف الجانب الأيسر
-        const angle = -0.48;
-        const dist = (camBaseDist * 0.92) - smoothZoom;
-        camera.position.set(
-          camCenter.x + Math.sin(angle) * dist,
-          camBaseY + 0.02,
-          camCenter.z + Math.cos(angle) * dist
-        );
-        camera.lookAt(camCenter.x, camBaseY - 0.01, camCenter.z);
-      } else {
-        // الكاميرا 4: لقطة مقربة للوجه
-        const dist = (camBaseDist * 0.72) - (smoothZoom * 0.5);
-        camera.position.set(camCenter.x, camBaseY + 0.05, dist);
-        camera.lookAt(camCenter.x, camBaseY + 0.04, camCenter.z);
+        angle = 0;
+        distance =
+          cameraBaseDistance - zoom;
       }
+
+      if (shotIndex === 1) {
+        angle = 0.38;
+        distance =
+          cameraBaseDistance * 0.94 - zoom;
+        height =
+          cameraBaseY + modelHeight * 0.015;
+      }
+
+      if (shotIndex === 2) {
+        angle = -0.38;
+        distance =
+          cameraBaseDistance * 0.94 - zoom;
+        height =
+          cameraBaseY + modelHeight * 0.015;
+      }
+
+      if (shotIndex === 3) {
+        angle = 0;
+        distance =
+          cameraBaseDistance * 0.78 -
+          zoom * 0.5;
+        height =
+          cameraBaseY + modelHeight * 0.04;
+      }
+
+      camera.position.set(
+        modelCenter.x +
+          Math.sin(angle) * distance,
+
+        height,
+
+        modelCenter.z +
+          Math.cos(angle) * distance
+      );
+
+      camera.lookAt(
+        modelCenter.x,
+        cameraTargetY,
+        modelCenter.z
+      );
     }
 
-    window.renderFrame = (timeSec, deltaSec, volume) => {
-      if (mixer) {
-        mixer.update(deltaSec);
+    function updateFace(
+      timeSec,
+      volume
+    ) {
+      const safeVolume =
+        THREE.MathUtils.clamp(
+          Number(volume) || 0,
+          0,
+          1
+        );
 
-        // الانتقال من حركة الترحيب إلى حركات الشرح بعد 3.5 ثوانٍ
-        if (!introFinished && introAction && timeSec >= 3.5) {
-          introFinished = true;
-          if (talkActions.length > 0) {
-            talkActions[0].reset().play();
-            introAction.crossFadeTo(talkActions[0], 1.0, true);
-            lastAnimSwitchTime = timeSec;
-          }
-        }
+      /*
+        تعمل هذه الأسماء إذا كانت موجودة
+        داخل Morph Targets.
+      */
+      setMorph(
+        "jawOpen",
+        safeVolume * 0.62
+      );
 
-        // تبديل حركات الشرح كل 10 ثوانٍ بنعومة
-        if (introFinished && talkActions.length > 1 && timeSec - lastAnimSwitchTime > 10.0) {
-          const prevAction = talkActions[currentActionIndex];
-          currentActionIndex = (currentActionIndex + 1) % talkActions.length;
-          const nextAction = talkActions[currentActionIndex];
-          nextAction.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).play();
-          prevAction.crossFadeTo(nextAction, 1.5, true);
-          lastAnimSwitchTime = timeSec;
-        }
+      setMorph(
+        "mouthFunnel",
+        safeVolume * 0.16
+      );
+
+      setMorph(
+        "mouthSmileLeft",
+        0.12 + safeVolume * 0.1
+      );
+
+      setMorph(
+        "mouthSmileRight",
+        0.12 + safeVolume * 0.1
+      );
+
+      setMorph(
+        "browInnerUp",
+        safeVolume * 0.35
+      );
+
+      setMorph(
+        "browOuterUpLeft",
+        0.2
+      );
+
+      setMorph(
+        "browOuterUpRight",
+        0.2
+      );
+
+      const blinkCycle =
+        timeSec % 3.5;
+
+      let blink = 0;
+
+      if (
+        blinkCycle > 3.3 &&
+        blinkCycle < 3.45
+      ) {
+        blink =
+          Math.sin(
+            ((blinkCycle - 3.3) / 0.15) *
+            Math.PI
+          );
       }
 
-      // منع تداخل اليدين مع الملابس نهائياً
-      if (leftShoulder && rightShoulder) {
-        leftShoulder.rotation.z -= 0.08;
-        rightShoulder.rotation.z += 0.08;
+      setMorph(
+        "eyeBlinkLeft",
+        blink
+      );
+
+      setMorph(
+        "eyeBlinkRight",
+        blink
+      );
+    }
+
+    /*
+      هذه هي الدالة التي يستدعيها render.js.
+    */
+    window.renderFrame = function (
+      timeSec = 0,
+      deltaSec = 0,
+      volume = 0
+    ) {
+      if (!modelReady) {
+        renderer.render(scene, camera);
+
+        return renderer.domElement
+          .toDataURL("image/png")
+          .split(",")[1];
       }
-      if (leftArmBone && rightArmBone) {
-        leftArmBone.rotation.z += 0.18;
-        rightArmBone.rotation.z -= 0.18;
-        leftArmBone.rotation.x += 0.10;
-        rightArmBone.rotation.x += 0.10;
-      }
 
-      updateYouTubeCameras(timeSec);
+      const nextMotion =
+        chooseAutomaticMotion(timeSec);
 
-      // حركة الفم والشفاه مع الصوت
-      setMorph('jawOpen', volume * 0.62);
-      setMorph('mouthFunnel', volume * 0.16);
-      setMorph('mouthSmileLeft', 0.12 + volume * 0.10);
-      setMorph('mouthSmileRight', 0.12 + volume * 0.10);
+      changeMotion(
+        nextMotion,
+        timeSec
+      );
 
-      // حركة الحواجب
-      setMorph('browInnerUp', volume * 0.35);
-      setMorph('browOuterUpLeft', 0.20);
-      setMorph('browOuterUpRight', 0.20);
+      applyBlendedMotion(
+        timeSec,
+        1
+      );
 
-      // رمش العينين التلقائي
-      const blinkCycle = timeSec % 3.5;
-      let blinkVal = 0;
-      if (blinkCycle > 3.3 && blinkCycle < 3.45) {
-        blinkVal = Math.sin(((blinkCycle - 3.3) / 0.15) * Math.PI);
-      }
-      setMorph('eyeBlinkLeft', blinkVal);
-      setMorph('eyeBlinkRight', blinkVal);
+      updateFace(
+        timeSec,
+        volume
+      );
 
-      renderer.render(scene, camera);
-      return renderer.domElement.toDataURL('image/png').split(',')[1];
+      updateYouTubeCamera(
+        timeSec
+      );
+
+      renderer.render(
+        scene,
+        camera
+      );
+
+      return renderer.domElement
+        .toDataURL("image/png")
+        .split(",")[1];
     };
 
-    init();
+    async function init() {
+      addStudioLights();
+
+      const gltf =
+        await loader.loadAsync(
+          MODEL_FILE
+        );
+
+      model = gltf.scene;
+
+      scene.add(model);
+
+      registerModelObjects();
+      calculateCamera();
+
+      modelReady = true;
+      window.isModelReady = true;
+
+      renderer.render(scene, camera);
+    }
+
+    /*
+      render.js يمكنه انتظار هذا الوعد
+      قبل بدء أخذ الإطارات.
+    */
+    window.readyPromise = init()
+      .catch((error) => {
+        console.error(
+          "MODEL_INIT_ERROR:",
+          error
+        );
+
+        throw error;
+      });
+
+    /*
+      لا توجد هنا requestAnimationFrame.
+      GitHub Actions هو الذي يستدعي renderFrame
+      يدوياً لكل إطار.
+    */
+
+    window.addEventListener(
+      "resize",
+      () => {
+        camera.aspect =
+          window.innerWidth /
+          window.innerHeight;
+
+        camera.updateProjectionMatrix();
+
+        renderer.setSize(
+          window.innerWidth,
+          window.innerHeight,
+          false
+        );
+      }
+    );
   </script>
 </body>
 </html>
