@@ -9,6 +9,7 @@ on:
       - "index.html"
       - "render.js"
       - "avatar.glb"
+      - "timeline.json"
       - "package.json"
       - ".github/workflows/auto-render.yml"
 
@@ -19,7 +20,7 @@ jobs:
   build-video:
     name: Render YouTube 3D Avatar
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
