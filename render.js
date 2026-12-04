@@ -9,7 +9,7 @@ const http = require('http');
   const deltaSec = 1 / fps;
   if (!fs.existsSync('frames')) fs.mkdirSync('frames');
 
-  // البحث التلقائي عن أي ملف صوتي يبدأ بـ voice. بأي صيغة
+  // اكتشاف أي صيغة صوتية تلقائياً
   const supportedExts = ['.mp3', '.wav', '.m4a', '.ogg', '.aac', '.flac', '.opus'];
   const files = fs.readdirSync(__dirname);
   const audioFile = files.find(f => 
@@ -26,7 +26,7 @@ const http = require('http');
 
   const samplesPerFrame = Math.floor(16000 / fps);
   const totalFrames = Math.floor(samples.length / samplesPerFrame);
-  console.log(`Starting render for ${totalFrames} frames...`);
+  console.log(`Starting YouTube 1080p render for ${totalFrames} frames...`);
 
   const mimeTypes = {
     '.html': 'text/html',
@@ -63,7 +63,7 @@ const http = require('http');
   page.on('console', msg => console.log('BROWSER:', msg.text()));
   page.on('pageerror', err => console.error('PAGE ERROR:', err));
 
-  await page.setViewport({ width: 1080, height: 1920 });
+  await page.setViewport({ width: 1920, height: 1080 });
   await page.goto('http://localhost:8080', { waitUntil: 'domcontentloaded' });
 
   await page.waitForFunction('window.isModelReady === true', { timeout: 120000 });
