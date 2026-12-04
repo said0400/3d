@@ -2,13 +2,25 @@ name: Auto Render YouTube 3D Avatar
 
 on:
   workflow_dispatch:
+
   push:
     paths:
-      - 'voice.*'
+      - "voice.*"
+      - "index.html"
+      - "render.js"
+      - "avatar.glb"
+      - "package.json"
+      - ".github/workflows/auto-render.yml"
+
+permissions:
+  contents: read
 
 jobs:
   build-video:
+    name: Render YouTube 3D Avatar
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -16,23 +28,116 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: "20"
+          cache: npm
 
-      - name: Install dependencies
+      - name: Install system dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg xvfb libgbm1
-          npm install puppeteer three
+          sudo apt-get update
+          sudo apt-get install -y \
+            ffmpeg \
+            xvfb \
+            libgbm1 \
+            libnss3 \
+            libnspr4 \
+            libatk1.0-0 \
+            libatk-bridge2.0-0 \
+            libcups2 \
+            libdrm2 \
+            libxkbcommon0 \
+            libxcomposite1 \
+            libxdamage1 \
+            libxfixes3 \
+            libxrandr2 \
+            libasound2t64
+
+      - name: Install Node dependencies
+        run: |
+          npm install --no-audit --no-fund \
+            puppeteer@24.15.0 \
+            three@0.161.0
+
+      - name: Check required files
+        run: |
+          test -f index.html
+          test -f render.js
+          test -f avatar.glb
+          find . -maxdepth 1 -type f -name "voice.*" | grep -q .
+          node --check render.js
 
       - name: Render 3D frames
-        run: xvfb-run --auto-servernum node render.js
-
-      - name: Compile final YouTube 1080p MP4
         run: |
-          AUDIO_FILE=$(ls voice.* | head -n 1)
-          ffmpeg -framerate 30 -i frames/frame_%05d.png -i "$AUDIO_FILE" -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest youtube_output.mp4
+          rm -rf frames
+          mkdir -p frames
+          xvfb-run \
+            --auto-servernum \
+            --server-args="-screen 0 1920x1080x24" \
+            node render.js
+
+      - name: Check rendered frames
+        run: |
+          test -f frames/frame_00000.png
+          FRAME_COUNT=$(find frames -maxdepth 1 -type f -name "frame_*.png" | wc -l)
+          echo "Rendered frames: ${FRAME_COUNT}"
+          test "${FRAME_COUNT}" -gt 0
+
+      - name: Compile final YouTube MP4
+        shell: bash
+        run: |
+          AUDIO_FILE=$(find . -maxdepth 1 -type f \
+            \( -iname "voice.mp3" \
+            -o -iname "voice.wav" \
+            -o -iname "voice.m4a" \
+            -o -iname "voice.ogg" \
+            -o -iname "voice.aac" \
+            -o -iname "voice.flac" \
+            -o -iname "voice.opus" \) \
+            | head -n 1)
+
+          if [ -z "$AUDIO_FILE" ]; then
+            echo "No supported voice audio file found."
+            exit 1
+          fi
+
+          ffmpeg -y \
+            -framerate 30 \
+            -i "frames/frame_%05d.png" \
+            -i "$AUDIO_FILE" \
+            -map 0:v:0 \
+            -map 1:a:0 \
+            -c:v libx264 \
+            -preset medium \
+            -crf 18 \
+            -pix_fmt yuv420p \
+            -c:a aac \
+            -b:a 192k \
+            -ar 48000 \
+            -shortest \
+            -movflags +faststart \
+            youtube_output.mp4
+
+      - name: Check final video
+        run: |
+          test -f youtube_output.mp4
+          ffprobe -v error \
+            -show_entries format=duration \
+            -show_entries stream=codec_name,width,height \
+            -of default=noprint_wrappers=1 \
+            youtube_output.mp4
 
       - name: Upload final video
         uses: actions/upload-artifact@v4
         with:
           name: YouTube-3D-Video-1080p
           path: youtube_output.mp4
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload rendered frames on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rendered-Frames-Debug
+          path: frames/
+          if-no-files-found: ignore
+          retention-days: 2
