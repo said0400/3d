@@ -17,10 +17,18 @@ const MIME = {
   '.json': 'application/json',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
-  '.fbx': 'application/octet-stream',
   '.png': 'image/png',
-  '.jpg': 'image/jpeg'
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp'
 };
+
+function readJsonIfExists(file, label) {
+  if (!fs.existsSync(file)) return null;
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  console.log(`Loaded ${file} (${Array.isArray(data) ? data.length : 0} ${label})`);
+  return data;
+}
 
 async function main() {
   const deltaSec = 1 / FPS;
@@ -40,7 +48,6 @@ async function main() {
     stdio: 'ignore'
   });
   const raw = fs.readFileSync('audio.raw');
-  // نسخة مُحاذاة لتفادي خطأ Int16Array عند عدم محاذاة byteOffset
   const samples = new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length - (raw.length % 2)));
 
   const samplesPerFrame = Math.floor(16000 / FPS);
@@ -48,12 +55,14 @@ async function main() {
   const durationSec = samples.length / 16000;
   console.log(`Starting render: ${totalFrames} frames (${durationSec.toFixed(1)}s)`);
 
-  /* ---------- timeline.json (اختياري) ---------- */
-  let timeline = null;
-  if (fs.existsSync('timeline.json')) {
-    timeline = JSON.parse(fs.readFileSync('timeline.json', 'utf8'));
-    console.log(`Loaded timeline.json with ${timeline.length} events`);
-  }
+  /* ---------- ملفات التحكم الاختيارية ---------- */
+  const timeline = readJsonIfExists('timeline.json', 'motion events');   // حركات الجسم
+  const emotions = readJsonIfExists('emotions.json', 'emotion events');  // المشاعر والتعابير
+
+  /* ---------- صورة الخلفية ---------- */
+  const bgFile = fs.readdirSync(ROOT).find((f) => /^background\.(jpe?g|png|webp)$/i.test(f));
+  if (bgFile) console.log(`Found background image: ${bgFile}`);
+  else console.warn('No background.jpg/png/webp found: a plain colour will be used.');
 
   /* ---------- خادم محلي ---------- */
   const server = http.createServer((req, res) => {
@@ -93,13 +102,15 @@ async function main() {
     page.on('pageerror', (err) => console.error('PAGE ERROR:', err));
 
     await page.setViewport({ width: WIDTH, height: HEIGHT });
-    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded' });
+    const query = bgFile ? `?bg=${encodeURIComponent(bgFile)}` : '';
+    await page.goto(`http://127.0.0.1:${port}/${query}`, { waitUntil: 'domcontentloaded' });
 
     await page.waitForFunction('window.readyPromise !== undefined', { timeout: 60000 });
     await page.evaluate(() => window.readyPromise);   // يرمي الخطأ الحقيقي إذا فشل تحميل النموذج
 
     await page.evaluate((d) => window.setTotalDuration(d), durationSec);
     if (timeline) await page.evaluate((tl) => window.setTimeline(tl), timeline);
+    if (emotions) await page.evaluate((em) => window.setEmotions(em), emotions);
 
     /* ---------- الإطارات ---------- */
     let smoothVol = 0;
