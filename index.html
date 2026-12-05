@@ -25,31 +25,22 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 /* ============================ الإعدادات ============================ */
 const MODEL_FILE = "avatar.glb";
-const ROOM_FILE = "the_small_drawing_room.glb";
 
-/*
-  مواضع جاهزة داخل الغرفة (az = اتجاه الجدار الذي يظهر خلف الشخصية، wall = بُعد ذلك الجدار عن مركز الغرفة بالمتر،
-  gap = المسافة بين ظهر الشخصية والجدار). جرّب "tapestry" أو "door" إن أردت خلفية أخرى.
-*/
-const ROOM_PRESETS = {
-  curtains: { az: 270, wall: 4.50, gap: 1.8 },   // ستائر وردية + نسيج جداري + أريكة (الافتراضي)
-  tapestry: { az: 45,  wall: 2.68, gap: 1.0 },   // نسيج جداري كبير
-  door:     { az: 0,   wall: 3.64, gap: 1.2 }    // باب وألواح خشبية
-};
-const ROOM_PRESET = "curtains";
-const ROOM_CENTER = { x: 0.4, z: 0.2 };   // مركز الغرفة (مقاس من الملف)
-const ROOM_FLOOR_Y = 0.25;                // مستوى أرضية الغرفة
-const SEATED = true;                      // الشخصية جالسة: تُخفَض إلى ارتفاع الجلوس
-const SEAT_DROP = 0.45;                   // مقدار الخفض بالمتر (لشخصية طولها 1.75م)
-const CLIP_MARGIN = 0.30;                 // يحذف من الخلفية أي شيء أقرب من الشخصية بهذه المسافة (أثاث يحجب الكاميرا)
+/* الخلفية: ارفع صورة باسم background.jpg أو background.png أو background.webp في جذر المشروع */
+const BACKGROUND_CANDIDATES = ["background.jpg", "background.jpeg", "background.png", "background.webp"];
+const BACKGROUND_BLUR = 0;            // تمويه الخلفية بالبكسل (مثلاً 4 لعزل الشخصية أكثر)
+const BACKGROUND_BRIGHTNESS = 1.0;    // سطوع الخلفية (0.8 = أغمق قليلاً)
+const FALLBACK_BACKGROUND = 0x1a1210; // لون احتياطي إن لم توجد صورة
+
 const FRAMING = {
   headroom: 0.14,   // المسافة فوق الرأس كنسبة من ارتفاع الإطار
-  bottom: 0.50      // أسفل الإطار كنسبة من طول الشخصية (0.5 = مستوى الحوض). ارفعه لقصّ أكثر
+  bottom: 0.50      // أسفل الإطار كنسبة من طول الشخصية (0.5 = مستوى الحوض)
 };
-const AVATAR_LIGHT = 1.0;                 // شدة إضاءة الشخصية
-const FALLBACK_BACKGROUND = 0x1a1210;     // لون احتياطي إن فشل تحميل الغرفة
-const USE_PEN = false;           // true: يستعمل الوضع التلقائي حركات القلم أيضاً
-const REST_CURL = 14;            // انحناء الأصابع الطبيعي (درجات)
+const AVATAR_LIGHT = 1.0;     // شدة إضاءة الشخصية
+const AUTO_EMOTIONS = true;   // تعابير تلقائية إن لم يوجد ملف emotions.json
+const ARM_COLLISION = true;   // يمنع دخول الذراعين واليدين في الجسم والرأس
+const USE_PEN = false;        // true: يستعمل الوضع التلقائي حركات القلم أيضاً
+const REST_CURL = 14;         // انحناء الأصابع الطبيعي (درجات)
 const VOL = { silence: 0.05, talk: 0.18, fast: 0.40, spike: 0.55 };   // عتبات الصوت
 
 /* ============================ المشهد ============================ */
@@ -73,7 +64,9 @@ document.body.appendChild(renderer.domElement);
 const loader = new GLTFLoader();
 let model = null, modelReady = false, pen = null;
 let avatarRoot = null, modelHeight = 1.75;
-const wallDir = new V3(0, 0, 1), avatarPos = new V3();
+const wallDir = new V3(0, 0, -1), avatarPos = new V3();   // الكاميرا عند +Z تنظر نحو -Z
+const bgColor = new THREE.Color(0x3a2a20);
+let restSpineM = null;
 
 /* ============================ الشخصية: العظام والـ Morphs ============================ */
 /*
@@ -207,6 +200,8 @@ function prepareRig() {
     const b = boneMap.get(BONE_GROUPS[group][0][0]), c = boneMap.get(childName);
     if (b && c) restDir.set(group, c.getWorldPosition(new V3()).sub(b.getWorldPosition(new V3())).normalize());
   }
+  const sp = boneMap.get("spine2");
+  if (sp) restSpineM = sp.matrixWorld.clone();
 }
 
 /* ---------------- Morph Targets (ARKit) ---------------- */
@@ -264,45 +259,45 @@ const H = (p = 0, y = 0, r = 0, n = 0.3) => ({
   "neck.pitch": p * n, "neck.yaw": y * n, "neck.roll": r * n
 });
 const mo = (name, dur, pose = {}, x = {}) => {
-  M[name] = { name, dur, pose, osc: {}, face: {}, att: 0.4, rel: 0.45, prio: 1, ...x };
+  M[name] = { name, dur, pose, osc: {}, face: {}, faceOsc: {}, att: 0.4, rel: 0.45, prio: 1, ...x };
 };
 const faceMo = (name, face, dur = 2.8) => mo(name, dur, {}, { face, att: 0.35, rel: 0.6 });
 
 /* ----- أساسية ----- */
-mo("idle", 6, P(arm("l", 0, 2, 10), arm("r", 0, 2, 10)), {
+mo("idle", 6, P(arm("l", -4, 13, 46, -9), arm("r", -4, 13, 46, -9)), {
   loop: true, prio: -1,
   osc: { "torso.roll": [0.7, 0.17], "torso.pitch": [0.5, 0.25, 1], "head.roll": [0.5, 0.17, 1],
          "head.yaw": [0.8, 0.11], "neck.pitch": [0.4, 0.2, 2] }
 });
-mo("neutralIdle", 6, P(arm("l", 2, 4, 16), arm("r", 2, 4, 16)), {
+mo("neutralIdle", 6, P(arm("l", -3, 15, 52, -11), arm("r", -3, 15, 52, -11)), {
   loop: true, prio: 0, ambient: true, osc: { "torso.pitch": [0.6, 0.22] }
 });
 mo("returnToIdle", 1, {}, { clearAll: true });
 
-mo("greeting", 3.4, P(arm("r", 28, 40, 105), fing("r", FLAT, FLAT, FLAT, FLAT), H(4)), {
+mo("greeting", 3.4, P(arm("r", 74, 7, 88, 41), fing("r", FLAT, FLAT, FLAT, FLAT), H(4)), {
   att: 0.5, rel: 0.6, face: FACE.smile,
   osc: { "rHand.side": [24, 2.6], "rArm.out": [5, 2.6, 1.5], "head.pitch": [2, 1.3] }
 });
-mo("farewell", 3.8, P(arm("r", 28, 42, 105), fing("r", FLAT, FLAT, FLAT, FLAT), H(5), T(2)), {
+mo("farewell", 3.8, P(arm("r", 74, 7, 88, 41), fing("r", FLAT, FLAT, FLAT, FLAT), H(5), T(2)), {
   att: 0.5, rel: 0.8, face: FACE.smile,
   osc: { "rHand.side": [24, 2.4], "rArm.out": [5, 2.4, 1.5], "head.pitch": [3, 1.2] }
 });
 
-const talk = (name, k, f) => mo(name, 6,
-  P(arm("r", 8 * k, 6 * k, 32 + 10 * k), arm("l", 5 * k, 6 * k, 26 + 8 * k)), {
+const talk = (name, base, k, f) => mo(name, 6,
+  P(arm("r", ...base), arm("l", base[0] - 3, base[1], base[2] - 6, base[3])), {
     loop: true, prio: 0, ambient: true, vol: true,
     osc: { "rFore.bend": [8 * k, f, 0.5], "rArm.fwd": [5 * k, f * 0.7], "lFore.bend": [6 * k, f * 0.8, 2],
-           "rHand.fwd": [6 * k, f * 1.2], "head.pitch": [1.5 * k, f * 0.9], "head.yaw": [2 * k, f * 0.35, 1],
-           "torso.pitch": [0.8 * k, f * 0.5] }
+           "lArm.fwd": [4 * k, f * 0.6, 1], "rHand.fwd": [6 * k, f * 1.2], "head.pitch": [1.5 * k, f * 0.9],
+           "head.yaw": [2 * k, f * 0.35, 1], "torso.pitch": [0.8 * k, f * 0.5] }
   });
-talk("slowTalkGesture", 0.6, 0.45);
-talk("talkGesture", 1, 0.8);
-talk("fastTalkGesture", 1.6, 1.5);
+talk("slowTalkGesture", [1, 21, 63, -12], 0.6, 0.45);
+talk("talkGesture", [8, 29, 72, -11], 1, 0.8);
+talk("fastTalkGesture", [21, 34, 72, -5], 1.6, 1.5);
 
-mo("explain", 4, P(both(30, 28, 70), H(1)), { osc: { "rFore.bend": [6, 0.7], "lFore.bend": [6, 0.6, 1.5], "head.roll": [2, 0.5] } });
-mo("point", 3.2, P(arm("r", 75, 6, 25), POINT("r"), H(2)));
+mo("explain", 4, P(both(28, 30, 64, 6), H(1)), { osc: { "rFore.bend": [6, 0.7], "lFore.bend": [6, 0.6, 1.5], "head.roll": [2, 0.5] } });
+mo("point", 3.2, P(arm("r", 75, 14, 25), POINT("r"), H(2)));
 mo("think", 4.2, P(H(-10, 0, 8), T(2)));
-mo("emphasis", 3, P(arm("r", 45, 12, 70), T(4), H(1, 0, -2)));
+mo("emphasis", 3, P(arm("r", 44, 31, 62, -1), T(4), H(1, 0, -2)));
 
 /* ----- الرأس والنظر ----- */
 mo("nodYes", 1.4, {}, { att: 0.15, rel: 0.25, osc: { "head.pitch": [9, 2.4], "neck.pitch": [3, 2.4] } });
@@ -322,73 +317,73 @@ mo("slowHeadTurn", 3.5, H(0, 28, 0, 0.3), { att: 1.6, rel: 1.2 });
 mo("quickHeadTurn", 1.6, P(H(0, 30, 0, 0.3), T(0, 5)), { att: 0.12, rel: 0.6, face: { eyeWideLeft: .3, eyeWideRight: .3 } });
 
 /* ----- اليدان ----- */
-mo("openHands", 3, P(both(30, 35, 70), fing("l", FLAT, FLAT, FLAT, FLAT), fing("r", FLAT, FLAT, FLAT, FLAT)),
+mo("openHands", 3, P(both(26, 32, 72, 8), fing("l", FLAT, FLAT, FLAT, FLAT), fing("r", FLAT, FLAT, FLAT, FLAT)),
   { osc: { "rFore.bend": [3, 0.8], "lFore.bend": [3, 0.8, 1] } });
-mo("pointForward", 2.8, P(arm("r", 75, 6, 25), POINT("r"), H(2)));
+mo("pointForward", 2.8, P(arm("r", 75, 14, 25), POINT("r"), H(2)));
 mo("pointLeft", 2.8, P(arm("r", 14, 82, 15), POINT("r"), H(0, -10)));
 mo("pointRight", 2.8, P(arm("l", 14, 82, 15), POINT("l"), H(0, 10)));
-mo("pointUp", 2.8, P(arm("r", 150, 8, 12), POINT("r"), H(-8)));
-mo("pointDown", 2.8, P(arm("r", 38, 10, 18), { "rHand.fwd": 35 }, POINT("r"), H(9)));
-mo("precisionGesture", 2.8, P(arm("r", 35, 12, 95), fing("r", 50, 20, 30, 30), H(3)),
+mo("pointUp", 2.8, P(arm("r", 143, 3, 22, 3), POINT("r"), H(-8)));
+mo("pointDown", 2.8, P(arm("r", 10, 48, 23, -41), { "rHand.fwd": 35 }, POINT("r"), H(9)));
+mo("precisionGesture", 2.8, P(arm("r", 34, 34, 91, -3), fing("r", 50, 20, 30, 30), H(3)),
   { face: { eyeSquintLeft: .25, eyeSquintRight: .25 }, osc: { "rHand.side": [3, 1.2] } });
-mo("countOne", 3, P(arm("r", 40, 20, 95), fing("r", FLAT, 60, 60, 60)));
-mo("countTwo", 3, P(arm("r", 40, 20, 95), fing("r", FLAT, FLAT, 60, 60)));
-mo("countThree", 3, P(arm("r", 40, 20, 95), fing("r", FLAT, FLAT, FLAT, 60)));
-mo("handsTogether", 3.5, P(both(38, -8, 100), fing("l", 30, 30, 30, 30), fing("r", 30, 30, 30, 30), H(4)), { att: 0.7 });
-mo("handToChest", 3, P(arm("l", 25, -25, 125), fing("l", FLAT, FLAT, FLAT, FLAT), H(6)), { att: 0.7 });
-mo("openOneHand", 2.8, P(arm("r", 32, 32, 70), fing("r", FLAT, FLAT, FLAT, FLAT)), { osc: { "rFore.bend": [6, 0.9] } });
-mo("bothHandsForward", 2.2, P(both(70, 8, 35), T(3)), { att: 0.25, rel: 0.4 });
-mo("handSweep", 2.6, P(arm("r", 50, 40, 35), fing("r", FLAT, FLAT, FLAT, FLAT)), { att: 0.5, osc: { "rArm.out": [40, 0.4] } });
+mo("countOne", 3, P(arm("r", 37, 30, 92, 1), fing("r", FLAT, 60, 60, 60)));
+mo("countTwo", 3, P(arm("r", 37, 30, 92, 1), fing("r", FLAT, FLAT, 60, 60)));
+mo("countThree", 3, P(arm("r", 37, 30, 92, 1), fing("r", FLAT, FLAT, FLAT, 60)));
+mo("handsTogether", 3.5, P(both(5, 55, 61, -56), fing("l", 30, 30, 30, 30), fing("r", 30, 30, 30, 30), H(4)), { att: 0.7 });
+mo("handToChest", 3, P(arm("l", 10, 43, 98, -31), fing("l", FLAT, FLAT, FLAT, FLAT), H(6)), { att: 0.7 });
+mo("openOneHand", 2.8, P(arm("r", 26, 32, 72, 8), fing("r", FLAT, FLAT, FLAT, FLAT)), { osc: { "rFore.bend": [6, 0.9] } });
+mo("bothHandsForward", 2.2, P(both(61, 40, 13, -3), T(3)), { att: 0.25, rel: 0.4 });
+mo("handSweep", 2.6, P(arm("r", 50, 55, 35), fing("r", FLAT, FLAT, FLAT, FLAT)), { att: 0.5, osc: { "rArm.out": [35, 0.4] } });
 mo("stopGesture", 2.2, P(arm("r", 60, 10, 70, 40), fing("r", FLAT, FLAT, FLAT, FLAT)), { face: FACE.serious });
 mo("questionGesture", 2.6, P(both(40, 30, 95), H(0, 0, 6)), { face: FACE.brows, osc: { "rHand.fwd": [8, 1], "lHand.fwd": [8, 1, 1] } });
 mo("shoulderShrug", 2.4, P(both(18, 25, 85), sh(12), H(0, 0, 5)),
   { face: { mouthFrownLeft: .3, mouthFrownRight: .3, browInnerUp: .4 } });
-mo("smallHandBeat", 2.4, arm("r", 15, 8, 45), { osc: { "rFore.bend": [10, 1.6], "rArm.fwd": [6, 1.6] } });
-mo("strongHandBeat", 0.9, P(arm("r", 45, 15, 70), T(3), H(3)), { att: 0.12, rel: 0.35 });
+mo("smallHandBeat", 2.4, arm("r", 4, 38, 58, -27), { osc: { "rFore.bend": [10, 1.6], "rArm.fwd": [6, 1.6] } });
+mo("strongHandBeat", 0.9, P(arm("r", 40, 32, 65, -2), T(3), H(3)), { att: 0.12, rel: 0.35 });
 
 /* ----- الحركات الدرامية ----- */
 mo("surpriseReaction", 2.2, P(T(-3), H(-6), both(20, 25, 60), sh(6)), { att: 0.12, face: FACE.surprise });
 mo("shockReaction", 2.6, P(T(-9), H(-10), both(25, 30, 90), sh(10)), { att: 0.1, face: P(FACE.surprise, { jawOpen: .5 }) });
-mo("fearReaction", 3, P(T(-5), H(5), both(25, -5, 100), sh(5)), { att: 0.2, face: FACE.fear, osc: { "torso.roll": [1, 6] } });
-mo("concernReaction", 3, P(T(3), H(6), arm("r", 30, -5, 100)), { face: FACE.concern });
-mo("sadReaction", 3.5, P(T(6), H(14, 0, 0, 0.35), sh(-6), both(0, 0, 12)), { att: 0.9, rel: 0.9, face: FACE.sad });
-mo("angryReaction", 2.6, P(T(4), H(4), both(25, 8, 85), fing("l", FIST, FIST, FIST, FIST), fing("r", FIST, FIST, FIST, FIST)),
+mo("fearReaction", 3, P(T(-5), H(5), both(47, 26, 99, 4), sh(5)), { att: 0.2, face: FACE.fear, osc: { "torso.roll": [1, 6] } });
+mo("concernReaction", 3, P(T(3), H(6), arm("r", 51, 36, 105, -3)), { face: FACE.concern });
+mo("sadReaction", 3.5, P(T(6), H(14, 0, 0, 0.35), sh(-6), both(-12, 6, 39, -14)), { att: 0.9, rel: 0.9, face: FACE.sad });
+mo("angryReaction", 2.6, P(T(4), H(4), both(13, 37, 76, -17), fing("l", FIST, FIST, FIST, FIST), fing("r", FIST, FIST, FIST, FIST)),
   { att: 0.2, face: FACE.angry, osc: { "head.roll": [2, 4] } });
-mo("doubtReaction", 2.8, P(H(0, -6, 10), arm("r", 30, 15, 100)), { face: FACE.doubt });
-mo("suspenseReaction", 3.4, P(T(6), H(4), both(38, -8, 100)), { att: 1.2, face: P(FACE.serious, { eyeSquintLeft: .2, eyeSquintRight: .2 }) });
-mo("reliefReaction", 3, P(T(-3), H(-5), arm("r", 25, -15, 120), sh(-4)), { att: 0.7, face: FACE.relief, osc: { "torso.pitch": [1.5, 0.35] } });
-mo("confusionReaction", 3.4, P(H(0, 0, 6), arm("r", 30, 20, 85)), { face: FACE.confused, osc: { "head.yaw": [10, 0.8] } });
+mo("doubtReaction", 2.8, P(H(0, -6, 10), arm("r", 31, 34, 96, -3)), { face: FACE.doubt });
+mo("suspenseReaction", 3.4, P(T(6), H(4), both(5, 55, 61, -56)), { att: 1.2, face: P(FACE.serious, { eyeSquintLeft: .2, eyeSquintRight: .2 }) });
+mo("reliefReaction", 3, P(T(-3), H(-5), arm("r", 10, 43, 98, -31), sh(-4)), { att: 0.7, face: FACE.relief, osc: { "torso.pitch": [1.5, 0.35] } });
+mo("confusionReaction", 3.4, P(H(0, 0, 6), arm("r", 26, 33, 85, -3)), { face: FACE.confused, osc: { "head.yaw": [10, 0.8] } });
 mo("disbeliefReaction", 2.8, P(T(-6), H(-4, 0, -6), both(15, 30, 45)),
   { att: 0.15, face: P(FACE.surprise, { mouthFrownLeft: .3, mouthFrownRight: .3 }), osc: { "head.yaw": [5, 2] } });
 mo("seriousReaction", 3, P(T(2), H(2)), { att: 0.7, face: FACE.serious, idleDamp: 0.6 });
 mo("emotionalPause", 2.6, P(T(1), H(5)), { att: 0.7, rel: 0.7, face: { browInnerUp: .25, mouthFrownLeft: .15, mouthFrownRight: .15 }, idleDamp: 0.85 });
-mo("revealReaction", 2.4, P(T(4), H(-3), arm("r", 50, 30, 55), fing("r", FLAT, FLAT, FLAT, FLAT)), { att: 0.3, face: P(FACE.brows, { eyeWideLeft: .3, eyeWideRight: .3 }) });
-mo("dangerReaction", 2.6, P(arm("r", 70, 12, 25), fing("r", FLAT, FLAT, FLAT, FLAT), T(3), H(0, -5)), { att: 0.2, face: P(FACE.serious, { eyeWideLeft: .3, eyeWideRight: .3 }) });
+mo("revealReaction", 2.4, P(T(4), H(-3), arm("r", 47, 34, 54, 2), fing("r", FLAT, FLAT, FLAT, FLAT)), { att: 0.3, face: P(FACE.brows, { eyeWideLeft: .3, eyeWideRight: .3 }) });
+mo("dangerReaction", 2.6, P(arm("r", 72, 44, 14, 1), fing("r", FLAT, FLAT, FLAT, FLAT), T(3), H(0, -5)), { att: 0.2, face: P(FACE.serious, { eyeWideLeft: .3, eyeWideRight: .3 }) });
 
 /* ----- حركات الجسم ----- */
 mo("leanForward", 3.4, P(T(9), H(-2)), { att: 0.7, rel: 0.8 });
 mo("leanBack", 3, P(T(-7), H(2)), { att: 0.7, rel: 0.8 });
 mo("smallBodySway", 4, {}, { att: 0.8, rel: 0.8, osc: { "torso.roll": [2.5, 0.4], "torso.yaw": [2, 0.4, 1.5], "head.roll": [-1.5, 0.4] } });
-mo("forwardEmphasis", 1.8, P(T(8), H(3), both(30, 6, 50)), { att: 0.25, rel: 0.5 });
+mo("forwardEmphasis", 1.8, P(T(8), H(3), both(9, 46, 43, -39)), { att: 0.25, rel: 0.5 });
 mo("backwardReaction", 2, P(T(-8), H(-5), sh(8)), { att: 0.12, rel: 0.6 });
 mo("shoulderRise", 1.8, sh(12));
 mo("shoulderDrop", 2.6, P(sh(-8), T(3), H(4)));
 mo("chestOpen", 3.5, P(T(-4), H(-3), arm("l", 0, 18, 15), arm("r", 0, 18, 15), sh(-3)), { att: 0.8 });
-mo("closedPosture", 3.5, P(T(6), both(10, -8, 40), sh(4)), { att: 0.8 });
+mo("closedPosture", 3.5, P(T(6), both(-6, 33, 69, -46), sh(4)), { att: 0.8 });
 mo("confidentPosture", 4, P(T(-2), H(-2), both(5, 15, 18)), { att: 0.8 });
-mo("tiredPosture", 4, P(T(8), H(10), sh(-7), both(0, 0, 6)), { att: 1, rel: 1, face: { eyeBlinkLeft: .25, eyeBlinkRight: .25, mouthFrownLeft: .15, mouthFrownRight: .15 }, osc: { "torso.pitch": [1, 0.25] } });
-mo("thinkingPosture", 5, P(H(7, 0, 7), arm("r", 30, -10, 115), arm("l", 20, -15, 95), fing("r", 40, 40, 40, 40)), { att: 0.9, rel: 0.9, face: FACE.serious });
+mo("tiredPosture", 4, P(T(8), H(10), sh(-7), both(-12, 6, 39, -14)), { att: 1, rel: 1, face: { eyeBlinkLeft: .25, eyeBlinkRight: .25, mouthFrownLeft: .15, mouthFrownRight: .15 }, osc: { "torso.pitch": [1, 0.25] } });
+mo("thinkingPosture", 5, P(H(7, 0, 7), arm("r", 51, 36, 105, -3), arm("l", 5, 44, 85, -37), fing("r", 40, 40, 40, 40)), { att: 0.9, rel: 0.9, face: FACE.serious });
 
 /* ----- القلم ----- */
 const HOLD = fing("r", 35, 40, 40, 40);
-mo("holdPen", 2.6, P(arm("r", 30, 10, 100), HOLD, H(2)), { pen: true });
-mo("pointWithPen", 2.6, P(arm("r", 70, 8, 25), HOLD), { pen: true });
-mo("tapPen", 3, P(arm("r", 28, 8, 100), HOLD, H(5, 0, 4)), { pen: true, osc: { "rHand.fwd": [8, 3.2], "rFore.bend": [3, 3.2] } });
-mo("rotatePen", 3, P(arm("r", 30, 10, 100), HOLD), { pen: true, osc: { "rHand.twist": [25, 1.4], "rFore.twist": [10, 1.4], "rIdx.curl": [10, 2.8] } });
-mo("raisePen", 2.2, P(arm("r", 55, 12, 80), HOLD, H(-2)), { pen: true });
-mo("lowerPen", 2, P(arm("r", 28, 8, 95), HOLD), { pen: true });
-mo("writeWithPen", 3.5, P(arm("r", 30, -8, 105), arm("l", 25, -10, 95), HOLD, H(8)), { pen: true, osc: { "rHand.side": [10, 2.2], "rHand.fwd": [6, 3.1] } });
-mo("penPause", 1.8, P(arm("r", 35, 8, 100), HOLD), { pen: true, face: FACE.serious, idleDamp: 0.8 });
+mo("holdPen", 2.6, P(arm("r", 24, 34, 92, -6), HOLD, H(2)), { pen: true });
+mo("pointWithPen", 2.6, P(arm("r", 75, 14, 25), HOLD), { pen: true });
+mo("tapPen", 3, P(arm("r", 24, 34, 92, -6), HOLD, H(5, 0, 4)), { pen: true, osc: { "rHand.fwd": [8, 3.2], "rFore.bend": [3, 3.2] } });
+mo("rotatePen", 3, P(arm("r", 24, 34, 92, -6), HOLD), { pen: true, osc: { "rHand.twist": [25, 1.4], "rFore.twist": [10, 1.4], "rIdx.curl": [10, 2.8] } });
+mo("raisePen", 2.2, P(arm("r", 66, 9, 78, 11), HOLD, H(-2)), { pen: true });
+mo("lowerPen", 2, P(arm("r", 24, 34, 92, -6), HOLD), { pen: true });
+mo("writeWithPen", 3.5, P(arm("r", -3, 44, 77, -49), arm("l", -9, 43, 67, -56), HOLD, H(8)), { pen: true, osc: { "rHand.side": [10, 2.2], "rHand.fwd": [6, 3.1] } });
+mo("penPause", 1.8, P(arm("r", 24, 34, 92, -6), HOLD), { pen: true, face: FACE.serious, idleDamp: 0.8 });
 
 /* ----- الوجه ----- */
 mo("blink", 0.28, {}, { att: 0.09, rel: 0.12, grp: "B", face: FACE.blink });
@@ -406,10 +401,83 @@ faceMo("doubtFace", FACE.doubt);
 faceMo("confusedFace", FACE.confused);
 faceMo("reliefFace", FACE.relief);
 
+/* ============================ التعابير والمشاعر ============================ */
+/* كل تعبير حركة وجه (ARKit) مع ميل خفيف للرأس. شدة التعبير تُضبط بـ intensity من 0 إلى 1.5 */
+const S2 = (name, v) => ({ [`${name}Left`]: v, [`${name}Right`]: v });
+const emo = (name, face, o = {}) => mo(name, o.dur ?? 3.2, o.pose ?? {}, {
+  face, att: o.att ?? 0.4, rel: o.rel ?? 0.6, osc: o.osc ?? {}, faceOsc: o.faceOsc ?? {}, emotion: true
+});
+const SMILE = P(S2("mouthSmile", .55), S2("cheekSquint", .3), S2("mouthDimple", .25), S2("eyeSquint", .15));
+
+emo("neutral", {}, { dur: 1.5, att: 0.5, rel: 0.5 });
+emo("smile", SMILE, { dur: 3.6 });
+emo("bigSmile", P(S2("mouthSmile", .85), S2("cheekSquint", .5), S2("eyeSquint", .35), S2("mouthUpperUp", .25), S2("mouthDimple", .3), { jawOpen: .12 }), { dur: 3.6 });
+emo("laugh", P(S2("mouthSmile", .9), S2("cheekSquint", .6), S2("eyeSquint", .5), S2("mouthUpperUp", .3), { jawOpen: .15, browInnerUp: .2 }),
+  { dur: 3.8, att: 0.25, rel: 0.7, pose: H(-3), faceOsc: { jawOpen: [0.32, 6.5] }, osc: { "torso.pitch": [2.2, 6.5], "head.pitch": [3.5, 6.5, 1] } });
+emo("chuckle", P(S2("mouthSmile", .6), S2("cheekSquint", .35), S2("eyeSquint", .25)),
+  { dur: 2.6, faceOsc: { jawOpen: [0.12, 5] }, osc: { "head.pitch": [1.8, 5], "torso.pitch": [0.8, 5] } });
+emo("smirk", { mouthSmileLeft: .75, mouthSmileRight: .05, mouthDimpleLeft: .5, cheekSquintLeft: .3, eyeSquintLeft: .15 }, { dur: 3 });
+emo("sarcasm", { mouthSmileLeft: .7, mouthSmileRight: .08, mouthDimpleLeft: .45, mouthLeft: .2, browOuterUpRight: .75, browDownLeft: .35,
+  eyeSquintLeft: .4, eyeLookOutLeft: .35, eyeLookInRight: .35, cheekSquintLeft: .25 }, { dur: 3.4, pose: H(-2, 0, 6) });
+emo("mock", { mouthSmileLeft: .8, mouthSmileRight: .2, mouthUpperUpLeft: .3, mouthDimpleLeft: .5, browOuterUpLeft: .5, browDownRight: .2, eyeSquintRight: .3 },
+  { dur: 3.2, pose: H(-4, 0, -5) });
+emo("worry", P({ browInnerUp: .85, mouthPressLeft: .15, mouthPressRight: .15 }, S2("mouthFrown", .25), S2("eyeWide", .15), S2("browDown", .08)),
+  { dur: 3.6, att: 0.6, pose: H(3, 0, 4) });
+emo("anxious", P({ browInnerUp: 1, mouthStretchLeft: .25, mouthStretchRight: .25 }, S2("mouthFrown", .3), S2("eyeWide", .35)),
+  { dur: 3.6, pose: H(2, 0, 3), osc: { "head.yaw": [1.2, 3.2], "torso.roll": [0.6, 3.2] } });
+emo("concern", FACE.concern, { dur: 3.2, pose: H(5, 0, 3) });
+emo("sad", P(FACE.sad, { browInnerUp: .8 }), { dur: 3.8, att: 0.8, rel: 0.8, pose: H(9, 0, 0, 0.35) });
+emo("cry", P(S2("mouthFrown", .85), S2("eyeSquint", .55), { browInnerUp: .95, mouthShrugLower: .35, mouthRollLower: .2 }),
+  { dur: 4, att: 0.8, rel: 0.8, pose: H(10, 0, 0, 0.35), faceOsc: { jawOpen: [0.08, 3.2] }, osc: { "torso.pitch": [0.9, 3.2] } });
+emo("angry", FACE.angry, { dur: 3, pose: H(4) });
+emo("furious", P(S2("browDown", 1), S2("noseSneer", .7), S2("mouthPress", .5), S2("eyeSquint", .5), { jawForward: .3, mouthUpperUpLeft: .2 }),
+  { dur: 3, att: 0.25, pose: H(5), osc: { "head.roll": [1.5, 5] } });
+emo("disgust", P(S2("noseSneer", .8), S2("mouthUpperUp", .6), S2("browDown", .4), S2("eyeSquint", .4), S2("mouthFrown", .3), { mouthShrugUpper: .2 }),
+  { dur: 2.8, pose: H(-4, 0, 5) });
+emo("fear", FACE.fear, { dur: 3, att: 0.2, pose: H(3) });
+emo("surprise", FACE.surprise, { dur: 2.6, att: 0.15, pose: H(-4) });
+emo("shock", P(FACE.surprise, { jawOpen: .55 }), { dur: 3, att: 0.1, pose: P(H(-6), T(-3)) });
+emo("confusion", FACE.confused, { dur: 3.2, pose: H(0, 0, 6), osc: { "head.yaw": [5, 0.7] } });
+emo("doubt", FACE.doubt, { dur: 3, pose: H(0, -5, 8) });
+emo("skeptical", P(S2("eyeSquint", .3), { browDownLeft: .45, browOuterUpRight: .55, mouthPressLeft: .3, mouthLeft: .25, mouthFrownRight: .2 }),
+  { dur: 3.2, pose: H(-2, 0, -5) });
+emo("thinking", { browInnerUp: .3, mouthPucker: .2, mouthLeft: .3, eyeLookUpLeft: .5, eyeLookUpRight: .5 }, { dur: 3.6, pose: H(-6, -8, 6) });
+emo("curious", P({ browInnerUp: .5 }, S2("browOuterUp", .4), S2("eyeWide", .2), S2("mouthSmile", .2)), { dur: 3, pose: H(2, 0, 8) });
+emo("excited", P(S2("mouthSmile", .85), S2("cheekSquint", .45), S2("eyeWide", .35), S2("browOuterUp", .5), { browInnerUp: .4, jawOpen: .15 }),
+  { dur: 3.4, att: 0.25, osc: { "head.pitch": [2, 3], "torso.pitch": [0.8, 3] } });
+emo("proud", P(S2("mouthSmile", .4), S2("cheekSquint", .15), S2("eyeSquint", .1)), { dur: 3.4, pose: H(-5) });
+emo("embarrassed", P(S2("mouthSmile", .35), S2("eyeSquint", .2), S2("eyeLookDown", .6), { browInnerUp: .3 }), { dur: 3.2, pose: H(8, 0, 6) });
+emo("wink", P({ eyeBlinkLeft: 1, eyeBlinkRight: 0 }, S2("mouthSmile", .6), { cheekSquintLeft: .5, mouthDimpleLeft: .3 }), { dur: 1.2, att: 0.12, rel: 0.2 });
+emo("tired", P(S2("eyeBlink", .45), S2("mouthFrown", .12)), { dur: 3.6, att: 0.9, rel: 0.9, pose: H(6) });
+emo("bored", P(S2("eyeBlink", .4), S2("browDown", .15), S2("mouthPress", .15)), { dur: 3.6, pose: H(3, 0, 4) });
+emo("relief", FACE.relief, { dur: 3.2, pose: H(-4), osc: { "torso.pitch": [1.2, 0.35] } });
+emo("serious", FACE.serious, { dur: 3, pose: H(2) });
+emo("determined", P(S2("browDown", .6), S2("mouthPress", .5), S2("eyeSquint", .2), { jawForward: .15 }), { dur: 3, pose: H(3) });
+emo("suspicious", P(S2("eyeSquint", .6), S2("mouthPress", .2), { browDownLeft: .4, browDownRight: .2, mouthLeft: .2, eyeLookOutLeft: .4, eyeLookInRight: .4 }),
+  { dur: 3.2, pose: H(0, 0, -4) });
+emo("sly", P({ mouthSmileLeft: .5, mouthSmileRight: .45, browOuterUpLeft: .3 }, S2("eyeSquint", .4), S2("mouthDimple", .3)), { dur: 3.2, pose: H(2, 0, 5) });
+emo("love", P(S2("mouthSmile", .45), S2("cheekSquint", .35), S2("eyeSquint", .3), { browInnerUp: .25, mouthPucker: .1 }), { dur: 3.6, att: 0.7, pose: H(0, 0, 7) });
+emo("deadpan", S2("mouthPress", .2), { dur: 3 });
+
+/* أسماء عربية للتعابير (تعمل في emotions.json و timeline.json) */
+const AR_ALIAS = {
+  "ابتسامة": "smile", "ابتسام": "smile", "ابتسم": "smile", "ابتسامة كبيرة": "bigSmile", "ضحك": "laugh", "ضحكة": "laugh", "قهقهة": "laugh",
+  "ضحكة خفيفة": "chuckle", "سخرية": "sarcasm", "تهكم": "sarcasm", "استهزاء": "mock", "تحدي": "determined", "عزم": "determined",
+  "قلق": "worry", "توتر": "anxious", "اهتمام": "concern", "حزن": "sad", "بكاء": "cry", "غضب": "angry", "غضب شديد": "furious",
+  "اشمئزاز": "disgust", "خوف": "fear", "مفاجأة": "surprise", "صدمة": "shock", "حيرة": "confusion", "ارتباك": "confusion",
+  "شك": "doubt", "تشكيك": "skeptical", "تفكير": "thinking", "فضول": "curious", "حماس": "excited", "فخر": "proud",
+  "خجل": "embarrassed", "غمزة": "wink", "تعب": "tired", "ملل": "bored", "ارتياح": "relief", "جدية": "serious",
+  "ريبة": "suspicious", "مكر": "sly", "حب": "love", "محايد": "neutral"
+};
+
 const ALIAS = {};
 for (const k of Object.keys(M)) ALIAS[k.toLowerCase()] = k;
 ALIAS.neutralidle = "neutralIdle"; ALIAS.lean = "leanForward";
-const resolveName = (n) => ALIAS[String(n || "").toLowerCase().replace(/[^a-z0-9]/g, "")];
+const resolveName = (n) => {
+  const raw = String(n || "").trim();
+  if (AR_ALIAS[raw]) return AR_ALIAS[raw];
+  return ALIAS[raw.toLowerCase().replace(/[^a-z0-9]/g, "")];
+};
 
 /* ============================ محرك الحركة ============================ */
 const FADE = 0.35;
@@ -429,7 +497,7 @@ function groupsOf(m) {
   const s = new Set();
   for (const k of Object.keys(m.pose)) s.add(grpOfKey(k));
   for (const k of Object.keys(m.osc)) s.add(grpOfKey(k));
-  if (Object.keys(m.face).length || m.grp) s.add(m.grp || "F");
+  if (Object.keys(m.face).length || Object.keys(m.faceOsc || {}).length || m.grp) s.add(m.grp || "F");
   return s;
 }
 
@@ -459,7 +527,7 @@ function startMotion(name, t, ov = {}) {
     for (const g of groups) if (i.groups.has(g) && i.fade[g] == null) i.fade[g] = t;
   }
   if (m.pen) penVisible = true;
-  active.push({ m, start: t, fade: {}, groups });
+  active.push({ m, start: t, fade: {}, groups, scale: clamp(Number(ov.intensity ?? 1), 0, 1.5) });
 }
 
 function alive(i, t) {
@@ -486,7 +554,7 @@ function evaluate(t) {
   const volK = clamp(0.4 + volSm * 1.3, 0.4, 1.5);
 
   for (const i of active) {
-    const m = i.m, lt = t - i.start, e = envelope(m, lt);
+    const m = i.m, lt = t - i.start, e = envelope(m, lt) * i.scale;
     const add = (k, v, isOsc) => {
       const g = grpOfKey(k);
       let w = gw(i, g, t) * e;
@@ -500,6 +568,10 @@ function evaluate(t) {
 
     const fw = gw(i, m.grp || "F", t) * e;
     for (const n in m.face) face[n] = Math.min(1, (face[n] || 0) + m.face[n] * fw);
+    for (const n in m.faceOsc) {
+      const [a, f, ph = 0] = m.faceOsc[n];
+      face[n] = Math.min(1, (face[n] || 0) + a * (0.5 + 0.5 * Math.sin(TAU * f * lt + ph)) * fw);
+    }
     if (m.lipGain) lipGain *= 1 + (m.lipGain - 1) * fw;
   }
 
@@ -582,9 +654,15 @@ window.setPenVisible = (v) => { penVisible = !!v; };
 
 /* ============================ المُجدوِل (Timeline + وضع تلقائي) ============================ */
 let timeline = null, tlIndex = 0, totalDuration = 0;
+let emotionsTL = null, emoIndex = 0;
 window.setTimeline = (tl) => {
   timeline = Array.isArray(tl) && tl.length ? tl.slice().sort((a, b) => a.t - b.t) : null;
   tlIndex = 0;
+};
+/* emotions.json: [{ "t": 12.5, "e": "sarcasm", "dur": 3, "intensity": 0.8 }, ...] */
+window.setEmotions = (list) => {
+  emotionsTL = Array.isArray(list) && list.length ? list.slice().sort((a, b) => a.t - b.t) : null;
+  emoIndex = 0;
 };
 window.setTotalDuration = (d) => { totalDuration = Number(d) || 0; };
 window.listMotions = () => Object.keys(M);
@@ -599,10 +677,15 @@ function rngFactory(seed) {
 }
 const rng = rngFactory(20260101);
 const pick = (a) => a[Math.floor(rng() * a.length)];
+const wpick = (list) => {
+  let r = rng() * list.reduce((s, x) => s + x[1], 0);
+  for (const [n, w] of list) { r -= w; if (r <= 0) return n; }
+  return list[0][0];
+};
 
 const auto = {
   ambient: null, ambientSince: -9, greeted: false, farewelled: false, silence: 0,
-  nextGesture: 4.5, nextHead: 6, nextExpr: 9, nextBlink: 1.5, lastBeat: -9, lastPause: -9
+  nextGesture: 4.5, nextHead: 6, nextEmo: 3.8, emoCount: 0, nextBlink: 1.5, lastBeat: -9, lastPause: -9
 };
 const CALM_POOL = ["openHands", "explain", "openOneHand", "smallHandBeat", "handsTogether", "precisionGesture",
   "handSweep", "pointForward", "bothHandsForward", "smallBodySway", "leanForward", "chestOpen"];
@@ -610,7 +693,10 @@ const ENERGY_POOL = ["strongHandBeat", "forwardEmphasis", "emphasis", "bothHands
   "revealReaction", "leanForward", "handSweep", "confidentPosture"];
 const PEN_POOL = ["holdPen", "tapPen", "rotatePen", "pointWithPen", "writeWithPen", "raisePen", "lowerPen"];
 const HEAD_POOL = ["nodYes", "headTiltLeft", "headTiltRight", "lookLeft", "lookRight", "lookAtCamera", "lookUp"];
-const EXPR_POOL = ["eyebrowRaise", "mouthSmile", "seriousFace", "eyebrowFrown"];
+/* التعابير التلقائية حسب شدة الصوت (الاسم، الوزن) */
+const EMO_LOW = [["serious", .25], ["concern", .15], ["thinking", .15], ["sad", .08], ["worry", .10], ["curious", .12], ["smile", .15]];
+const EMO_MID = [["smile", .35], ["curious", .15], ["thinking", .08], ["smirk", .10], ["serious", .10], ["chuckle", .10], ["concern", .05], ["proud", .07]];
+const EMO_HIGH = [["excited", .25], ["smile", .22], ["bigSmile", .15], ["surprise", .10], ["chuckle", .13], ["proud", .08], ["laugh", .07]];
 
 function runScheduler(t, dt, vol) {
   if (!active.length) startMotion("idle", 0);
@@ -625,6 +711,19 @@ function runScheduler(t, dt, vol) {
       const e = timeline[tlIndex++];
       startMotion(e.m || e.motion, Math.max(t, e.t), e);
     }
+  }
+
+  /* المشاعر: من ملف emotions.json إن وُجد، وإلا تلقائياً */
+  if (emotionsTL) {
+    while (emoIndex < emotionsTL.length && emotionsTL[emoIndex].t <= t) {
+      const e = emotionsTL[emoIndex++];
+      startMotion(e.e || e.emotion || e.m || e.motion, Math.max(t, e.t), e);
+    }
+  } else if (AUTO_EMOTIONS && !auto.farewelled && t >= auto.nextEmo) {
+    const pool = volAvg > VOL.fast ? EMO_HIGH : volAvg > VOL.talk ? EMO_MID : EMO_LOW;
+    startMotion(auto.emoCount === 0 ? "smile" : wpick(pool), t, { intensity: 0.7 + rng() * 0.3 });
+    auto.emoCount++;
+    auto.nextEmo = t + 5 + rng() * 4;
   }
 
   auto.silence = vol < VOL.silence ? auto.silence + dt : 0;
@@ -652,18 +751,169 @@ function runScheduler(t, dt, vol) {
     auto.nextGesture = t + 3.5 + rng() * 3;
   }
   if (t >= auto.nextHead) { startMotion(pick(HEAD_POOL), t); auto.nextHead = t + 2.5 + rng() * 3.5; }
-  if (t >= auto.nextExpr) { startMotion(pick(EXPR_POOL), t); auto.nextExpr = t + 6 + rng() * 6; }
 }
 
-/* ============================ وضع الشخصية داخل الغرفة ============================ */
+/* ============================ تصادم الذراعين مع الجسم والرأس ============================ */
+/*
+  يُقاس مقطع الجذع (إهليلج لكل ارتفاع) من شبكة الشخصية نفسها. وفي كل إطار تُفحص نقاط الذراع واليد،
+  وإن دخلت الجذع أو الرأس تُدار الذراع (أو الساعد) بزاوية صغيرة تدفعها للخارج.
+*/
+const TOR = { y0: 0, step: 0.03, a: [], cz: [], b: [], k: 1 };
+const SAMPLE_R = { upper: 0.05, elbow: 0.045, fore: 0.04, wrist: 0.04, handc: 0.05, tip: 0.03 };
+
+function measureTorso() {
+  model.updateMatrixWorld(true);
+  const k = modelHeight / 1.807;
+  const y0 = 0.90 * k, y1 = 1.50 * k, step = 0.03 * k;
+  const n = Math.round((y1 - y0) / step) + 1;
+  const amax = new Array(n).fill(0), zmin = new Array(n).fill(Infinity), zmax = new Array(n).fill(-Infinity), cnt = new Array(n).fill(0);
+  const v = new V3();
+  model.traverse((o) => {
+    if (!o.isMesh || !o.geometry.attributes.position) return;
+    const pos = o.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      if (v.y < y0 - 0.02 * k || v.y > y1 + 0.02 * k) continue;
+      const lim = (v.y < 1.34 * k ? 0.30 : 0.17) * k;
+      if (Math.abs(v.x) > lim) continue;
+      const idx = Math.round((v.y - y0) / step);
+      if (idx < 0 || idx >= n || Math.abs(v.y - (y0 + idx * step)) > 0.02 * k) continue;
+      amax[idx] = Math.max(amax[idx], Math.abs(v.x));
+      zmin[idx] = Math.min(zmin[idx], v.z); zmax[idx] = Math.max(zmax[idx], v.z); cnt[idx]++;
+    }
+  });
+  TOR.y0 = y0; TOR.step = step; TOR.k = k; TOR.a = []; TOR.cz = []; TOR.b = [];
+  for (let i = 0; i < n; i++) {
+    if (cnt[i] < 10) {
+      TOR.a.push(i ? TOR.a[i - 1] : 0.17 * k); TOR.cz.push(i ? TOR.cz[i - 1] : 0); TOR.b.push(i ? TOR.b[i - 1] : 0.1 * k);
+    } else {
+      TOR.a.push(amax[i]); TOR.cz.push((zmin[i] + zmax[i]) / 2); TOR.b.push((zmax[i] - zmin[i]) / 2);
+    }
+  }
+}
+
+function torsoAt(y) {
+  const n = TOR.a.length;
+  if (!n || y < TOR.y0 || y > TOR.y0 + (n - 1) * TOR.step) return null;
+  const f = (y - TOR.y0) / TOR.step, i = Math.min(Math.floor(f), n - 2), t = f - i;
+  const L = (arr) => arr[i] + (arr[i + 1] - arr[i]) * t;
+  return { a: L(TOR.a), cz: L(TOR.cz), b: L(TOR.b) };
+}
+
+function armPoints(s) {
+  const S = s === "l" ? "left" : "right";
+  const arm = boneMap.get(S + "arm"), fore = boneMap.get(S + "forearm"), hand = boneMap.get(S + "hand");
+  const tipB = boneMap.get(S + "handmiddle4") || boneMap.get(S + "handmiddle3") || hand;
+  const a = arm.getWorldPosition(new V3()), f = fore.getWorldPosition(new V3());
+  const h = hand.getWorldPosition(new V3()), t = tipB.getWorldPosition(new V3());
+  return {
+    upper: a.clone().add(f).multiplyScalar(0.5), elbow: f,
+    fore: f.clone().add(h).multiplyScalar(0.5), wrist: h,
+    handc: h.clone().add(t).multiplyScalar(0.5), tip: t
+  };
+}
+
+function resolveArmCollisions() {
+  if (!ARM_COLLISION || !TOR.a.length || !restSpineM) return;
+  const spine = boneMap.get("spine2"), headB = boneMap.get("head");
+  if (!spine || !headB) return;
+  const k = TOR.k, tol = 0.010 * k;
+  for (const s of ["l", "r"]) {
+    const armB = boneMap.get(s === "l" ? "leftarm" : "rightarm");
+    const foreB = boneMap.get(s === "l" ? "leftforearm" : "rightforearm");
+    if (!armB || !foreB) continue;
+    for (let it = 0; it < 8; it++) {
+      model.updateMatrixWorld(true);
+      const toRest = restSpineM.clone().multiply(spine.matrixWorld.clone().invert());   // يعيد النقاط لإطار الجذع في وضع الراحة (ميل الجسم)
+      const fromRest = toRest.clone().invert();
+      const headC = headB.getWorldPosition(new V3()).add(new V3(0, 0.09 * k, 0.01 * k));
+      const pts = armPoints(s);
+      let worst = null;
+      for (const key in pts) {
+        const p = pts[key], r = SAMPLE_R[key] * k;
+        const pr = p.clone().applyMatrix4(toRest);
+        const t = torsoAt(pr.y);
+        if (t) {
+          const A = t.a + r, B = t.b + r, ex = pr.x / A, ez = (pr.z - t.cz) / B, e = ex * ex + ez * ez;
+          if (e < 1) {
+            const d = (1 - Math.sqrt(e)) * Math.min(A, B);
+            if (!worst || d > worst.d) {
+              const n = new V3(pr.x / (A * A), 0, (pr.z - t.cz) / (B * B));
+              if (n.lengthSq() < 1e-12) n.set(Math.sign(pr.x) || 1, 0, 0);
+              worst = { d, n: n.normalize().transformDirection(fromRest), key, p };
+            }
+          }
+        }
+        const v = p.clone().sub(headC), dist = Math.hypot(v.x, v.y * 0.8, v.z);
+        const hd = 0.115 * k + r - dist;
+        if (hd > 0 && (!worst || hd > worst.d)) worst = { d: hd, n: v.normalize(), key, p };
+      }
+      if (!worst || worst.d <= tol) break;
+      const bone = worst.key === "upper" || worst.key === "elbow" ? armB : foreB;
+      const rv = worst.p.clone().sub(bone.getWorldPosition(new V3()));
+      const L = Math.max(rv.length(), 0.06 * k);
+      const axis = rv.clone().cross(worst.n);
+      if (axis.lengthSq() < 1e-12) break;
+      axis.normalize();
+      const ang = Math.min((worst.d + 0.006 * k) / L, THREE.MathUtils.degToRad(8));
+      const dq = new Q().setFromAxisAngle(axis, ang);
+      const pq = bone.parent.getWorldQuaternion(new Q());
+      const wq = bone.getWorldQuaternion(new Q());
+      bone.quaternion.copy(pq.invert().multiply(dq.multiply(wq)));
+    }
+  }
+}
+
+/* ============================ الخلفية (صورة) ============================ */
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve(im);
+    im.onerror = () => reject(new Error("image load failed: " + url));
+    im.src = url;
+  });
+}
+
+async function setupBackground() {
+  const requested = new URLSearchParams(location.search).get("bg");
+  const list = requested ? [requested, ...BACKGROUND_CANDIDATES] : BACKGROUND_CANDIDATES;
+  for (const name of list) {
+    try {
+      const img = await loadImage(name);
+      const W = renderer.domElement.width, Hh = renderer.domElement.height;
+      const c = document.createElement("canvas");
+      c.width = W; c.height = Hh;
+      const ctx = c.getContext("2d");
+      ctx.filter = `${BACKGROUND_BLUR > 0 ? `blur(${BACKGROUND_BLUR}px) ` : ""}brightness(${BACKGROUND_BRIGHTNESS})`;
+      const s = Math.max(W / img.width, Hh / img.height) * (BACKGROUND_BLUR > 0 ? 1.06 : 1);   // تغطية كاملة بدون تشويه
+      const dw = img.width * s, dh = img.height * s;
+      ctx.drawImage(img, (W - dw) / 2, (Hh - dh) / 2, dw, dh);
+      ctx.filter = "none";
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      scene.background = tex;
+
+      const c2 = document.createElement("canvas");
+      c2.width = c2.height = 16;
+      const x2 = c2.getContext("2d");
+      x2.drawImage(c, 0, 0, 16, 16);
+      const d = x2.getImageData(0, 0, 16, 16).data;
+      let r = 0, g = 0, b = 0;
+      for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
+      const n = d.length / 4;
+      bgColor.setRGB(r / n / 255, g / n / 255, b / n / 255, THREE.SRGBColorSpace);   // لون الخلفية يلوّن إضاءة الشخصية
+      console.log("Background loaded:", name);
+      return true;
+    } catch (e) { /* جرّب الاسم التالي */ }
+  }
+  console.warn("No background image found (background.jpg / .png / .webp): using a plain colour.");
+  return false;
+}
+
+/* ============================ وضع الشخصية والكاميرا والإضاءة ============================ */
 function placeAvatar(feetY) {
-  const p = ROOM_PRESETS[ROOM_PRESET] || ROOM_PRESETS.curtains;
-  const az = THREE.MathUtils.degToRad(p.az);
-  wallDir.set(Math.sin(az), 0, Math.cos(az));
-  avatarPos.set(ROOM_CENTER.x, 0, ROOM_CENTER.z).addScaledVector(wallDir, p.wall - p.gap);
-  const drop = SEATED ? SEAT_DROP * modelHeight / 1.75 : 0;
-  avatarRoot.position.set(avatarPos.x, ROOM_FLOOR_Y - drop - feetY, avatarPos.z);
-  avatarRoot.rotation.y = az + Math.PI;          // تواجه الكاميرا (عكس اتجاه الجدار)
+  avatarRoot.position.set(0, -feetY, 0);     // القدمان عند y=0، والشخصية تواجه الكاميرا (+Z)
+  avatarRoot.rotation.y = 0;
   avatarRoot.updateMatrixWorld(true);
 }
 
@@ -687,70 +937,22 @@ function calculateCamera() {
   return { headTop, bottomY, H };
 }
 
-/* إضاءة الشخصية فقط (الغرفة مخبوزة كصورة): دافئة من الأمام، باردة خفيفة، وإضاءة خلفية تفصلها عن الجدار */
+/* إضاءة الشخصية: مفتاح دافئ من الأمام، تعبئة باردة، وإضاءة خلفية بلون الخلفية تفصلها عنها */
 function addAvatarLights(info) {
-  const right = new V3().crossVectors(wallDir, new V3(0, 1, 0)).normalize();
-  const head = new V3(avatarPos.x, info.headTop - 0.12 * info.H, avatarPos.z);
+  const H = info.H, head = new V3(0, info.headTop - 0.12 * H, 0);
   const dl = (color, k, dx, dy, dz) => {
     const l = new THREE.DirectionalLight(color, k * AVATAR_LIGHT);
-    l.position.copy(head)
-      .addScaledVector(right, dx * info.H).addScaledVector(wallDir, dz * info.H).add(new V3(0, dy * info.H, 0));
+    l.position.set(head.x + dx * H, head.y + dy * H, head.z + dz * H);
     l.target.position.copy(head);
     scene.add(l); scene.add(l.target);
   };
-  dl(0xffd9ae, 2.6, 0.8, 0.7, -1.2);     // Key
-  dl(0xb9cdff, 0.9, -1.0, 0.2, -1.0);    // Fill
-  dl(0xffc27a, 2.0, -0.5, 0.8, 0.9);     // Rim (يسار)
-  dl(0xffe1bf, 1.4, 0.6, 0.8, 0.9);      // Rim (يمين)
-  scene.add(new THREE.HemisphereLight(0xffe6c8, 0x3a2418, 0.6 * AVATAR_LIGHT));
-}
-
-/*
-  الغرفة فيها ~مليون مثلث؛ رسمها في كل إطار سيجعل الـ Render بطيئاً جداً.
-  بما أن الكاميرا ثابتة نرسمها مرة واحدة، نحفظها كصورة، ثم نحذفها من الذاكرة.
-*/
-async function bakeRoomBackground() {
-  let room;
-  try {
-    room = (await loader.loadAsync(ROOM_FILE)).scene;
-  } catch (e) {
-    console.error("ROOM_LOAD_ERROR (using plain background):", e);
-    return;
-  }
-  const roomScene = new THREE.Scene();
-  roomScene.background = new THREE.Color(FALLBACK_BACKGROUND);
-  roomScene.add(room);
-  room.traverse((o) => {
-    if (o.isMesh) { o.frustumCulled = false; o.material.side = THREE.DoubleSide; }
-  });
-
-  /* يُقصّ كل ما هو أقرب من الشخصية (أثاث أمام الكاميرا) حتى لا يحجب أو يتداخل معها */
-  const clipPoint = avatarPos.clone().addScaledVector(wallDir, -CLIP_MARGIN);
-  const plane = new THREE.Plane(wallDir.clone(), -wallDir.dot(clipPoint));
-
-  const prevTone = renderer.toneMapping;
-  renderer.toneMapping = THREE.NoToneMapping;       // ألوان الصورة الأصلية بدون تغيير
-  renderer.clippingPlanes = [plane];
-  renderer.render(roomScene, camera);
-  renderer.clippingPlanes = [];
-  renderer.toneMapping = prevTone;
-
-  const c = document.createElement("canvas");
-  c.width = renderer.domElement.width; c.height = renderer.domElement.height;
-  c.getContext("2d").drawImage(renderer.domElement, 0, 0);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  scene.background = tex;
-
-  room.traverse((o) => {
-    if (o.isMesh) {
-      o.geometry.dispose();
-      if (o.material.map) o.material.map.dispose();
-      o.material.dispose();
-    }
-  });
-  roomScene.remove(room);
-  console.log("Room background baked.");
+  const rim = bgColor.clone().lerp(new THREE.Color(0xffffff), 0.35);
+  dl(0xfff0dc, 2.5, 0.8, 0.7, 1.2);     // Key
+  dl(0xc9d8ff, 0.9, -1.0, 0.2, 1.0);    // Fill
+  dl(rim, 2.0, -0.5, 0.8, -0.9);        // Rim (يسار)
+  dl(rim, 1.4, 0.6, 0.8, -0.9);         // Rim (يمين)
+  const sky = bgColor.clone().lerp(new THREE.Color(0xffffff), 0.5);
+  scene.add(new THREE.HemisphereLight(sky, bgColor.clone().multiplyScalar(0.3), 0.6 * AVATAR_LIGHT));
 }
 
 /* ثابتة: لا زوم ولا تحريك (الدالة موجودة للتوافق فقط) */
@@ -763,6 +965,7 @@ window.renderFrame = function (timeSec = 0, deltaSec = 1 / 30, volume = 0) {
     volAvg = volAvg * 0.985 + volume * 0.015;
     runScheduler(timeSec, deltaSec, volume);
     const st = applyBlendedMotion(timeSec, 1);
+    try { resolveArmCollisions(); } catch (e) { console.warn("collision:", e.message); }
     updateFace(volume, st.face, st.lipGain);
     if (pen) pen.visible = penVisible;
     updateYouTubeCamera(timeSec);
@@ -774,21 +977,22 @@ window.renderFrame = function (timeSec = 0, deltaSec = 1 / 30, volume = 0) {
 async function init() {
   const gltf = await loader.loadAsync(MODEL_FILE);
   model = gltf.scene;
-  avatarRoot = new THREE.Group();          // الجذر يبقى عند الأصل أثناء معايرة العظام
+  avatarRoot = new THREE.Group();          // الجذر عند الأصل أثناء معايرة العظام
   avatarRoot.add(model);
   scene.add(avatarRoot);
 
   registerModelObjects();
+  measureTorso();                          // مقطع الجذع من الشبكة (وضع T الأصلي)
   prepareRig();
 
   const b0 = new THREE.Box3().setFromObject(model);
   modelHeight = Math.max(b0.max.y - b0.min.y, 0.1);
   createPen();
 
-  placeAvatar(b0.min.y);                   // الموضع والدوران والجلوس
+  placeAvatar(b0.min.y);
   const info = calculateCamera();
+  await setupBackground();
   addAvatarLights(info);
-  await bakeRoomBackground();
 
   modelReady = true;
   window.isModelReady = true;
