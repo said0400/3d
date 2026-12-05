@@ -9,8 +9,9 @@ on:
       - "index.html"
       - "render.js"
       - "avatar.glb"
-      - "the_small_drawing_room.glb"
+      - "background.*"
       - "timeline.json"
+      - "emotions.json"
       - "package.json"
       - ".github/workflows/auto-render.yml"
 
@@ -63,8 +64,10 @@ jobs:
           test -f index.html
           test -f render.js
           test -f avatar.glb
-          test -f the_small_drawing_room.glb
           find . -maxdepth 1 -type f -name "voice.*" | grep -q .
+          if ! find . -maxdepth 1 -type f \( -iname "background.jpg" -o -iname "background.jpeg" -o -iname "background.png" -o -iname "background.webp" \) | grep -q .; then
+            echo "::warning::No background image found (background.jpg / .png / .webp). A plain colour will be used."
+          fi
           node --check render.js
 
       - name: Render 3D frames
