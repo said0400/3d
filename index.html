@@ -346,12 +346,12 @@ mo("surpriseReaction", 2.2, P(T(-3), H(-6), both(20, 25, 60), sh(6)), { att: 0.1
 mo("shockReaction", 2.6, P(T(-9), H(-10), both(25, 30, 90), sh(10)), { att: 0.1, face: P(FACE.surprise, { jawOpen: .5 }) });
 mo("fearReaction", 3, P(T(-5), H(5), both(47, 26, 99, 4), sh(5)), { att: 0.2, face: FACE.fear, osc: { "torso.roll": [1, 6] } });
 mo("concernReaction", 3, P(T(3), H(6), arm("r", 51, 36, 105, -3)), { face: FACE.concern });
-mo("sadReaction", 3.5, P(T(6), H(14, 0, 0, 0.35), sh(-6), both(-12, 6, 39, -14)), { att: 0.9, rel: 0.9, face: FACE.sad });
+mo("sadReaction", 3.5, P(T(6), H(14, 0, 0, 0.35), sh(-6), both(-12, 14, 39, -14)), { att: 0.9, rel: 0.9, face: FACE.sad });
 mo("angryReaction", 2.6, P(T(4), H(4), both(13, 37, 76, -17), fing("l", FIST, FIST, FIST, FIST), fing("r", FIST, FIST, FIST, FIST)),
   { att: 0.2, face: FACE.angry, osc: { "head.roll": [2, 4] } });
 mo("doubtReaction", 2.8, P(H(0, -6, 10), arm("r", 31, 34, 96, -3)), { face: FACE.doubt });
 mo("suspenseReaction", 3.4, P(T(6), H(4), both(5, 55, 61, -56)), { att: 1.2, face: P(FACE.serious, { eyeSquintLeft: .2, eyeSquintRight: .2 }) });
-mo("reliefReaction", 3, P(T(-3), H(-5), arm("r", 10, 43, 98, -31), sh(-4)), { att: 0.7, face: FACE.relief, osc: { "torso.pitch": [1.5, 0.35] } });
+mo("reliefReaction", 3, P(T(-3), H(-5), arm("r", 10, 43, 98, -31), arm("l", -4, 16, 46, -9), sh(-4)), { att: 0.7, face: FACE.relief, osc: { "torso.pitch": [1.5, 0.35] } });
 mo("confusionReaction", 3.4, P(H(0, 0, 6), arm("r", 26, 33, 85, -3)), { face: FACE.confused, osc: { "head.yaw": [10, 0.8] } });
 mo("disbeliefReaction", 2.8, P(T(-6), H(-4, 0, -6), both(15, 30, 45)),
   { att: 0.15, face: P(FACE.surprise, { mouthFrownLeft: .3, mouthFrownRight: .3 }), osc: { "head.yaw": [5, 2] } });
@@ -365,13 +365,13 @@ mo("leanForward", 3.4, P(T(9), H(-2)), { att: 0.7, rel: 0.8 });
 mo("leanBack", 3, P(T(-7), H(2)), { att: 0.7, rel: 0.8 });
 mo("smallBodySway", 4, {}, { att: 0.8, rel: 0.8, osc: { "torso.roll": [2.5, 0.4], "torso.yaw": [2, 0.4, 1.5], "head.roll": [-1.5, 0.4] } });
 mo("forwardEmphasis", 1.8, P(T(8), H(3), both(9, 46, 43, -39)), { att: 0.25, rel: 0.5 });
-mo("backwardReaction", 2, P(T(-8), H(-5), sh(8)), { att: 0.12, rel: 0.6 });
-mo("shoulderRise", 1.8, sh(12));
-mo("shoulderDrop", 2.6, P(sh(-8), T(3), H(4)));
+mo("backwardReaction", 2, P(T(-8), H(-5), sh(8), both(-4, 13, 46, -9)), { att: 0.12, rel: 0.6 });
+mo("shoulderRise", 1.8, P(sh(12), both(-4, 13, 46, -9)));
+mo("shoulderDrop", 2.6, P(sh(-8), T(3), H(4), both(-4, 16, 46, -9)));
 mo("chestOpen", 3.5, P(T(-4), H(-3), arm("l", 0, 18, 15), arm("r", 0, 18, 15), sh(-3)), { att: 0.8 });
 mo("closedPosture", 3.5, P(T(6), both(-6, 33, 69, -46), sh(4)), { att: 0.8 });
 mo("confidentPosture", 4, P(T(-2), H(-2), both(5, 15, 18)), { att: 0.8 });
-mo("tiredPosture", 4, P(T(8), H(10), sh(-7), both(-12, 6, 39, -14)), { att: 1, rel: 1, face: { eyeBlinkLeft: .25, eyeBlinkRight: .25, mouthFrownLeft: .15, mouthFrownRight: .15 }, osc: { "torso.pitch": [1, 0.25] } });
+mo("tiredPosture", 4, P(T(8), H(10), sh(-7), both(-12, 14, 39, -14)), { att: 1, rel: 1, face: { eyeBlinkLeft: .25, eyeBlinkRight: .25, mouthFrownLeft: .15, mouthFrownRight: .15 }, osc: { "torso.pitch": [1, 0.25] } });
 mo("thinkingPosture", 5, P(H(7, 0, 7), arm("r", 51, 36, 105, -3), arm("l", 5, 44, 85, -37), fing("r", 40, 40, 40, 40)), { att: 0.9, rel: 0.9, face: FACE.serious });
 
 /* ----- القلم ----- */
