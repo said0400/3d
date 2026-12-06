@@ -40,7 +40,7 @@ const AVATAR_LIGHT = 1.0;     // شدة إضاءة الشخصية
 const AUTO_EMOTIONS = true;   // تعابير تلقائية إن لم يوجد ملف emotions.json
 const ARM_COLLISION = true;   // يمنع دخول الذراعين واليدين في الجسم والرأس
 const USE_PEN = false;        // true: يستعمل الوضع التلقائي حركات القلم أيضاً
-const REST_CURL = 10;         // انحناء الأصابع الطبيعي (درجات)
+const REST_CURL = 12;         // انحناء الأصابع الطبيعي (درجات)
 const PALM_TWIST = 1.0;       // شدة دوران الساعد واليد لتوجيه الراحتين للداخل (قلّلها 0.6 إن ظهر التواء في الجلد)
 const VOL = { silence: 0.05, talk: 0.18, fast: 0.40, spike: 0.55 };   // عتبات الصوت
 
@@ -112,7 +112,7 @@ const CHILD = {
   lHand/rHand     : fwd ، side ، twist
   lIdx.. rPnk     : curl
 */
-const CH_ORDER = ["twist", "out", "fwd", "side", "up", "pitch", "yaw", "roll", "bend", "curl"];
+const CH_ORDER = ["twist", "out", "fwd", "side", "up", "pitch", "yaw", "roll", "bend", "spread", "curl"];
 
 function desiredAxis(group, ch) {
   const s = group[0] === "l" ? SIDE.l : group[0] === "r" ? SIDE.r : 1;
@@ -123,6 +123,7 @@ function desiredAxis(group, ch) {
     case "fwd": case "bend": return new V3(-1, 0, 0);
     case "out": case "up": case "side": return new V3(0, 0, s);
     case "curl": return new V3(0, 0, -s);
+    case "spread": return new V3(1, 0, 0);
     case "twist": {
       const d = restDir.get(group);
       return d ? d.clone().multiplyScalar(-s) : null;
@@ -149,7 +150,9 @@ function getRig(key) {
   const list = BONE_GROUPS[group] || [];
   const rig = [];
   const axisWorld = desiredAxis(group, ch);
-  for (const [name, w] of list) {
+  for (let ji = 0; ji < list.length; ji++) {
+    if (ch === "spread" && ji > 0) break;          // ضمّ الأصابع يتم من المفصل الأول فقط
+    const [name, w] = list[ji];
     const bone = boneMap.get(name);
     if (!bone) continue;
     const axis = calibrate(bone, axisWorld);
@@ -252,6 +255,7 @@ const both = (...a) => P(arm("l", ...a), arm("r", ...a));
 const fing = (s, i = 0, m = 0, r = 0, p = 0) => ({
   [`${s}Idx.curl`]: i, [`${s}Mid.curl`]: m, [`${s}Rng.curl`]: r, [`${s}Pnk.curl`]: p
 });
+const REST_FINGERS = { Idx: [12, 10], Mid: [18, 0], Rng: [24, -8], Pnk: [30, -14] };   // [انحناء، ضمّ]
 const FLAT = -REST_CURL, FIST = 70;
 const POINT = (s) => fing(s, FLAT, FIST, FIST, FIST);
 const sh = (v) => ({ "lSh.up": v, "rSh.up": v });
@@ -266,12 +270,12 @@ const mo = (name, dur, pose = {}, x = {}) => {
 const faceMo = (name, face, dur = 2.8) => mo(name, dur, {}, { face, att: 0.35, rel: 0.6 });
 
 /* ----- أساسية ----- */
-mo("idle", 6, P(arm("l", 1, 26, 67, -35, 23, 20, 30), arm("r", 1, 26, 67, -35, 23, 20, 30)), {
+mo("idle", 6, P(arm("l", 5, 23, 61, -35, 11, 20, 30), arm("r", 5, 23, 61, -35, 11, 20, 30)), {
   loop: true, prio: -1,
   osc: { "torso.roll": [0.7, 0.17], "torso.pitch": [0.5, 0.25, 1], "head.roll": [0.5, 0.17, 1],
          "head.yaw": [0.8, 0.11], "neck.pitch": [0.4, 0.2, 2] }
 });
-mo("neutralIdle", 6, P(arm("l", 2, 28, 67, -35, 25, 20, 30), arm("r", 2, 28, 67, -35, 25, 20, 30)), {
+mo("neutralIdle", 6, P(arm("l", 6, 25, 62, -35, 14, 20, 30), arm("r", 6, 25, 62, -35, 14, 20, 30)), {
   loop: true, prio: 0, ambient: true, osc: { "torso.pitch": [0.6, 0.22] }
 });
 mo("returnToIdle", 1, {}, { clearAll: true });
@@ -292,11 +296,11 @@ const talk = (name, base, k, f) => mo(name, 6,
            "lArm.fwd": [4 * k, f * 0.6, 1], "rHand.fwd": [6 * k, f * 1.2], "head.pitch": [1.5 * k, f * 0.9],
            "head.yaw": [2 * k, f * 0.35, 1], "torso.pitch": [0.8 * k, f * 0.5] }
   });
-talk("slowTalkGesture", [2, 27, 70, -35, 31, 20, 30], 0.6, 0.45);
-talk("talkGesture", [5, 28, 72, -35, 39, 20, 30], 1, 0.8);
-talk("fastTalkGesture", [27, 43, 49, -27, 45, 4, 30], 1.6, 1.5);
+talk("slowTalkGesture", [6, 26, 64, -35, 24, 20, 30], 0.6, 0.45);
+talk("talkGesture", [10, 31, 66, -35, 37, 20, 30], 1, 0.8);
+talk("fastTalkGesture", [30, 44, 43, -27, 45, 20, 30], 1.6, 1.5);
 
-mo("explain", 4, P(both(44, 28, 35, -3, 45, 20, 30), H(1)), { osc: { "rFore.bend": [6, 0.7], "lFore.bend": [6, 0.6, 1.5], "head.roll": [2, 0.5] } });
+mo("explain", 4, P(both(38, 35, 35, -16, 45, 20, 30), H(1)), { osc: { "rFore.bend": [6, 0.7], "lFore.bend": [6, 0.6, 1.5], "head.roll": [2, 0.5] } });
 mo("point", 3.2, P(arm("r", 75, 14, 25), POINT("r"), H(2)));
 mo("think", 4.2, P(H(-10, 0, 8), T(2)));
 mo("emphasis", 3, P(arm("r", 44, 31, 62, -1), T(4), H(1, 0, -2)));
@@ -319,7 +323,7 @@ mo("slowHeadTurn", 3.5, H(0, 28, 0, 0.3), { att: 1.6, rel: 1.2 });
 mo("quickHeadTurn", 1.6, P(H(0, 30, 0, 0.3), T(0, 5)), { att: 0.12, rel: 0.6, face: { eyeWideLeft: .3, eyeWideRight: .3 } });
 
 /* ----- اليدان ----- */
-mo("openHands", 3, P(both(47, 25, 35, 0, 45, 20, 30), fing("l", FLAT, FLAT, FLAT, FLAT), fing("r", FLAT, FLAT, FLAT, FLAT)),
+mo("openHands", 3, P(both(43, 31, 35, -10, 45, 20, 30), fing("l", FLAT, FLAT, FLAT, FLAT), fing("r", FLAT, FLAT, FLAT, FLAT)),
   { osc: { "rFore.bend": [3, 0.8], "lFore.bend": [3, 0.8, 1] } });
 mo("pointForward", 2.8, P(arm("r", 75, 14, 25), POINT("r"), H(2)));
 mo("pointLeft", 2.8, P(arm("r", 14, 82, 15), POINT("r"), H(0, -10)));
@@ -334,13 +338,13 @@ mo("countThree", 3, P(arm("r", 37, 30, 92, 1), fing("r", FLAT, FLAT, FLAT, 60)))
 mo("handsTogether", 3.5, P(both(16, 46, 59, -35, 2, 20, 30), fing("l", 30, 30, 30, 30), fing("r", 30, 30, 30, 30), H(4)), { att: 0.7 });
 mo("handToChest", 3, P(arm("l", 13, 45, 95, -33, 0, 0), fing("l", FLAT, FLAT, FLAT, FLAT), H(6)), { att: 0.7 });
 mo("openOneHand", 2.8, P(arm("r", 26, 32, 72, 8), fing("r", FLAT, FLAT, FLAT, FLAT)), { osc: { "rFore.bend": [6, 0.9] } });
-mo("bothHandsForward", 2.2, P(both(45, 28, 35, -3, 41, 20, 30), T(3)), { att: 0.25, rel: 0.4 });
+mo("bothHandsForward", 2.2, P(both(48, 28, 35, -8, 34, 7, 30), T(3)), { att: 0.25, rel: 0.4 });
 mo("handSweep", 2.6, P(arm("r", 50, 55, 35), fing("r", FLAT, FLAT, FLAT, FLAT)), { att: 0.5, osc: { "rArm.out": [35, 0.4] } });
 mo("stopGesture", 2.2, P(arm("r", 60, 10, 70, 40), fing("r", FLAT, FLAT, FLAT, FLAT)), { face: FACE.serious });
 mo("questionGesture", 2.6, P(both(40, 30, 95), H(0, 0, 6)), { face: FACE.brows, osc: { "rHand.fwd": [8, 1], "lHand.fwd": [8, 1, 1] } });
 mo("shoulderShrug", 2.4, P(both(18, 25, 85), sh(12), H(0, 0, 5)),
   { face: { mouthFrownLeft: .3, mouthFrownRight: .3, browInnerUp: .4 } });
-mo("smallHandBeat", 2.4, arm("r", 2, 25, 72, -35, 36, 20, 30), { osc: { "rFore.bend": [10, 1.6], "rArm.fwd": [6, 1.6] } });
+mo("smallHandBeat", 2.4, arm("r", 10, 31, 66, -35, 37, 20, 30), { osc: { "rFore.bend": [10, 1.6], "rArm.fwd": [6, 1.6] } });
 mo("strongHandBeat", 0.9, P(arm("r", 40, 32, 65, -2), T(3), H(3)), { att: 0.12, rel: 0.35 });
 
 /* ----- الحركات الدرامية ----- */
@@ -353,7 +357,7 @@ mo("angryReaction", 2.6, P(T(4), H(4), both(13, 37, 76, -17), fing("l", FIST, FI
   { att: 0.2, face: FACE.angry, osc: { "head.roll": [2, 4] } });
 mo("doubtReaction", 2.8, P(H(0, -6, 10), arm("r", 31, 34, 96, -3)), { face: FACE.doubt });
 mo("suspenseReaction", 3.4, P(T(6), H(4), both(16, 46, 59, -35, 2, 20, 30)), { att: 1.2, face: P(FACE.serious, { eyeSquintLeft: .2, eyeSquintRight: .2 }) });
-mo("reliefReaction", 3, P(T(-3), H(-5), arm("r", 13, 45, 95, -33, 0, 0), arm("l", 1, 28, 67, -35, 23, 20, 30), sh(-4)), { att: 0.7, face: FACE.relief, osc: { "torso.pitch": [1.5, 0.35] } });
+mo("reliefReaction", 3, P(T(-3), H(-5), arm("r", 13, 45, 95, -33, 0, 0), arm("l", 5, 25, 61, -35, 11, 20, 30), sh(-4)), { att: 0.7, face: FACE.relief, osc: { "torso.pitch": [1.5, 0.35] } });
 mo("confusionReaction", 3.4, P(H(0, 0, 6), arm("r", 26, 33, 85, -3)), { face: FACE.confused, osc: { "head.yaw": [10, 0.8] } });
 mo("disbeliefReaction", 2.8, P(T(-6), H(-4, 0, -6), both(15, 30, 45)),
   { att: 0.15, face: P(FACE.surprise, { mouthFrownLeft: .3, mouthFrownRight: .3 }), osc: { "head.yaw": [5, 2] } });
@@ -367,9 +371,9 @@ mo("leanForward", 3.4, P(T(9), H(-2)), { att: 0.7, rel: 0.8 });
 mo("leanBack", 3, P(T(-7), H(2)), { att: 0.7, rel: 0.8 });
 mo("smallBodySway", 4, {}, { att: 0.8, rel: 0.8, osc: { "torso.roll": [2.5, 0.4], "torso.yaw": [2, 0.4, 1.5], "head.roll": [-1.5, 0.4] } });
 mo("forwardEmphasis", 1.8, P(T(8), H(3), both(9, 46, 43, -39)), { att: 0.25, rel: 0.5 });
-mo("backwardReaction", 2, P(T(-8), H(-5), sh(8), both(1, 26, 67, -35, 23, 20, 30)), { att: 0.12, rel: 0.6 });
-mo("shoulderRise", 1.8, P(sh(12), both(1, 26, 67, -35, 23, 20, 30)));
-mo("shoulderDrop", 2.6, P(sh(-8), T(3), H(4), both(1, 28, 67, -35, 23, 20, 30)));
+mo("backwardReaction", 2, P(T(-8), H(-5), sh(8), both(5, 23, 61, -35, 11, 20, 30)), { att: 0.12, rel: 0.6 });
+mo("shoulderRise", 1.8, P(sh(12), both(5, 23, 61, -35, 11, 20, 30)));
+mo("shoulderDrop", 2.6, P(sh(-8), T(3), H(4), both(5, 25, 61, -35, 11, 20, 30)));
 mo("chestOpen", 3.5, P(T(-4), H(-3), arm("l", 0, 18, 15), arm("r", 0, 18, 15), sh(-3)), { att: 0.8 });
 mo("closedPosture", 3.5, P(T(6), both(5, 30, 70, -32, 5, 16), sh(4)), { att: 0.8 });
 mo("confidentPosture", 4, P(T(-2), H(-2), both(5, 15, 18)), { att: 0.8 });
@@ -577,9 +581,10 @@ function evaluate(t) {
     if (m.lipGain) lipGain *= 1 + (m.lipGain - 1) * fw;
   }
 
-  for (const s of ["l", "r"]) for (const f of ["Idx", "Mid", "Rng", "Pnk"]) {
-    const k = `${s}${f}.curl`;
-    pose[k] = (pose[k] || 0) + REST_CURL;
+  /* يد مسترخية طبيعياً: الأصابع متقاربة وتنحني تدريجياً (السبابة أقل والخنصر أكثر) */
+  for (const s of ["l", "r"]) for (const f in REST_FINGERS) {
+    pose[`${s}${f}.curl`] = (pose[`${s}${f}.curl`] || 0) + REST_FINGERS[f][0];
+    pose[`${s}${f}.spread`] = (pose[`${s}${f}.spread`] || 0) + REST_FINGERS[f][1];
   }
   return { pose, face, lipGain };
 }
