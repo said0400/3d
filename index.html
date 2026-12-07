@@ -37,10 +37,14 @@ const FRAMING = {
   bottom: 0.50      // أسفل الإطار كنسبة من طول الشخصية (0.5 = مستوى الحوض)
 };
 const AVATAR_LIGHT = 1.0;     // شدة إضاءة الشخصية
+const TORSO_SCALE = 0.6;      // تقليل حركة الجذع (الحركة المرجعية: الجذع شبه ثابت)
+const HEAD_SCALE = 0.65;      // تقليل حركة الرأس والرقبة (يوتيوبر حقيقي لا يبالغ)
 const AUTO_EMOTIONS = true;   // تعابير تلقائية إن لم يوجد ملف emotions.json
 const ARM_COLLISION = true;   // يمنع دخول الذراعين واليدين في الجسم والرأس
+const MOCAP_FILE = "mocap.json";    // حركات ملتقطة محوّلة من FBX (أنشئها بـ tools/fbx_to_mocap.py)
+const MOCAP_INTRO = "intro";        // الحركة التي تُشغَّل في بداية الفيديو ("" لتعطيلها)
+const MOCAP_BLEND = 0.35;           // مدة المزج بين الحركة الملتقطة والحركات التلقائية (ثانية)
 const USE_PEN = false;        // true: يستعمل الوضع التلقائي حركات القلم أيضاً
-const REST_CURL = 12;         // انحناء الأصابع الطبيعي (درجات)
 const PALM_TWIST = 1.0;       // شدة دوران الساعد واليد لتوجيه الراحتين للداخل (قلّلها 0.6 إن ظهر التواء في الجلد)
 const VOL = { silence: 0.05, talk: 0.18, fast: 0.40, spike: 0.55 };   // عتبات الصوت
 
@@ -252,12 +256,12 @@ const arm = (s, fwd = 0, out = 0, bend = 0, twist = 0, ftw = 0, hfwd = 0, htw = 
   [`${s}Fore.twist`]: ftw, [`${s}Hand.fwd`]: hfwd, [`${s}Hand.twist`]: htw
 });
 const both = (...a) => P(arm("l", ...a), arm("r", ...a));
-const fing = (s, i = 0, m = 0, r = 0, p = 0) => ({
-  [`${s}Idx.curl`]: i, [`${s}Mid.curl`]: m, [`${s}Rng.curl`]: r, [`${s}Pnk.curl`]: p
+const fing = (s, i = 0, m = 0, r = 0, p = 0, th = null) => ({
+  [`${s}Idx.shape`]: i, [`${s}Mid.shape`]: m, [`${s}Rng.shape`]: r, [`${s}Pnk.shape`]: p, [`${s}Thb.shape`]: th === null ? (i + m + r + p) / 4 * 0.6 : th
 });
-const REST_FINGERS = { Idx: [12, 10], Mid: [18, 0], Rng: [24, -8], Pnk: [30, -14] };   // [انحناء، ضمّ]
-const FLAT = -REST_CURL, FIST = 70;
-const POINT = (s) => fing(s, FLAT, FIST, FIST, FIST);
+/* شكل اليد: 0 = كفّ مفرودة، ~0.35 = يد متكلّم طبيعية، ~1 = يد مسترخية، 1.6 = قبضة. القيم هنا إزاحات فوق الشكل الأساسي */
+const FLAT = -0.30, FIST = 1.25;
+const POINT = (s) => fing(s, FLAT, 1.15, 1.15, 1.15, 0.6);
 const sh = (v) => ({ "lSh.up": v, "rSh.up": v });
 const T = (p = 0, y = 0, r = 0) => ({ "torso.pitch": p, "torso.yaw": y, "torso.roll": r });
 const H = (p = 0, y = 0, r = 0, n = 0.3) => ({
@@ -280,11 +284,11 @@ mo("neutralIdle", 6, P(arm("l", 6, 25, 62, -35, 14, 20, 30), arm("r", 6, 25, 62,
 });
 mo("returnToIdle", 1, {}, { clearAll: true });
 
-mo("greeting", 3.4, P(arm("r", 74, 7, 88, 41), fing("r", FLAT, FLAT, FLAT, FLAT), H(4)), {
+mo("greeting", 3.4, P(arm("r", 74, 7, 88, 41), fing("r", FLAT, FLAT, FLAT, FLAT, FLAT), H(4)), {
   att: 0.5, rel: 0.6, face: FACE.smile,
   osc: { "rHand.side": [24, 2.6], "rArm.out": [5, 2.6, 1.5], "head.pitch": [2, 1.3] }
 });
-mo("farewell", 3.8, P(arm("r", 74, 7, 88, 41), fing("r", FLAT, FLAT, FLAT, FLAT), H(5), T(2)), {
+mo("farewell", 3.8, P(arm("r", 74, 7, 88, 41), fing("r", FLAT, FLAT, FLAT, FLAT, FLAT), H(5), T(2)), {
   att: 0.5, rel: 0.8, face: FACE.smile,
   osc: { "rHand.side": [24, 2.4], "rArm.out": [5, 2.4, 1.5], "head.pitch": [3, 1.2] }
 });
@@ -323,28 +327,28 @@ mo("slowHeadTurn", 3.5, H(0, 28, 0, 0.3), { att: 1.6, rel: 1.2 });
 mo("quickHeadTurn", 1.6, P(H(0, 30, 0, 0.3), T(0, 5)), { att: 0.12, rel: 0.6, face: { eyeWideLeft: .3, eyeWideRight: .3 } });
 
 /* ----- اليدان ----- */
-mo("openHands", 3, P(both(43, 31, 35, -10, 45, 20, 30), fing("l", FLAT, FLAT, FLAT, FLAT), fing("r", FLAT, FLAT, FLAT, FLAT)),
+mo("openHands", 3, P(both(40, 33, 35, -13, 45, 20, 30), fing("l", FLAT, FLAT, FLAT, FLAT, FLAT), fing("r", FLAT, FLAT, FLAT, FLAT, FLAT)),
   { osc: { "rFore.bend": [3, 0.8], "lFore.bend": [3, 0.8, 1] } });
 mo("pointForward", 2.8, P(arm("r", 75, 14, 25), POINT("r"), H(2)));
 mo("pointLeft", 2.8, P(arm("r", 14, 82, 15), POINT("r"), H(0, -10)));
 mo("pointRight", 2.8, P(arm("l", 14, 82, 15), POINT("l"), H(0, 10)));
 mo("pointUp", 2.8, P(arm("r", 143, 3, 22, 3), POINT("r"), H(-8)));
 mo("pointDown", 2.8, P(arm("r", 10, 48, 23, -41), { "rHand.fwd": 35 }, POINT("r"), H(9)));
-mo("precisionGesture", 2.8, P(arm("r", 34, 34, 91, -3), fing("r", 50, 20, 30, 30), H(3)),
+mo("precisionGesture", 2.8, P(arm("r", 34, 34, 91, -3), fing("r", 0.25, 0.15, 0.2, 0.25, 0.15), H(3)),
   { face: { eyeSquintLeft: .25, eyeSquintRight: .25 }, osc: { "rHand.side": [3, 1.2] } });
-mo("countOne", 3, P(arm("r", 37, 30, 92, 1), fing("r", FLAT, 60, 60, 60)));
-mo("countTwo", 3, P(arm("r", 37, 30, 92, 1), fing("r", FLAT, FLAT, 60, 60)));
-mo("countThree", 3, P(arm("r", 37, 30, 92, 1), fing("r", FLAT, FLAT, FLAT, 60)));
-mo("handsTogether", 3.5, P(both(16, 46, 59, -35, 2, 20, 30), fing("l", 30, 30, 30, 30), fing("r", 30, 30, 30, 30), H(4)), { att: 0.7 });
-mo("handToChest", 3, P(arm("l", 13, 45, 95, -33, 0, 0), fing("l", FLAT, FLAT, FLAT, FLAT), H(6)), { att: 0.7 });
-mo("openOneHand", 2.8, P(arm("r", 26, 32, 72, 8), fing("r", FLAT, FLAT, FLAT, FLAT)), { osc: { "rFore.bend": [6, 0.9] } });
+mo("countOne", 3, P(arm("r", 37, 30, 92, 1), fing("r", FLAT, 1.0, 1.0, 1.0, 0.5)));
+mo("countTwo", 3, P(arm("r", 37, 30, 92, 1), fing("r", FLAT, FLAT, 1.0, 1.0, 0.5)));
+mo("countThree", 3, P(arm("r", 37, 30, 92, 1), fing("r", FLAT, FLAT, FLAT, 1.0, 0.5)));
+mo("handsTogether", 3.5, P(both(16, 46, 59, -35, 2, 20, 30), fing("l", 0.1, 0.1, 0.1, 0.1, 0.1), fing("r", 0.1, 0.1, 0.1, 0.1, 0.1), H(4)), { att: 0.7 });
+mo("handToChest", 3, P(arm("l", 13, 45, 95, -33, 0, 0), fing("l", FLAT, FLAT, FLAT, FLAT, FLAT), H(6)), { att: 0.7 });
+mo("openOneHand", 2.8, P(arm("r", 26, 32, 72, 8), fing("r", FLAT, FLAT, FLAT, FLAT, FLAT)), { osc: { "rFore.bend": [6, 0.9] } });
 mo("bothHandsForward", 2.2, P(both(48, 28, 35, -8, 34, 7, 30), T(3)), { att: 0.25, rel: 0.4 });
-mo("handSweep", 2.6, P(arm("r", 50, 55, 35), fing("r", FLAT, FLAT, FLAT, FLAT)), { att: 0.5, osc: { "rArm.out": [35, 0.4] } });
-mo("stopGesture", 2.2, P(arm("r", 60, 10, 70, 40), fing("r", FLAT, FLAT, FLAT, FLAT)), { face: FACE.serious });
+mo("handSweep", 2.6, P(arm("r", 50, 55, 35), fing("r", FLAT, FLAT, FLAT, FLAT, FLAT)), { att: 0.5, osc: { "rArm.out": [35, 0.4] } });
+mo("stopGesture", 2.2, P(arm("r", 60, 10, 70, 40), fing("r", FLAT, FLAT, FLAT, FLAT, FLAT)), { face: FACE.serious });
 mo("questionGesture", 2.6, P(both(40, 30, 95), H(0, 0, 6)), { face: FACE.brows, osc: { "rHand.fwd": [8, 1], "lHand.fwd": [8, 1, 1] } });
 mo("shoulderShrug", 2.4, P(both(18, 25, 85), sh(12), H(0, 0, 5)),
   { face: { mouthFrownLeft: .3, mouthFrownRight: .3, browInnerUp: .4 } });
-mo("smallHandBeat", 2.4, arm("r", 10, 31, 66, -35, 37, 20, 30), { osc: { "rFore.bend": [10, 1.6], "rArm.fwd": [6, 1.6] } });
+mo("smallHandBeat", 2.4, arm("r", 10, 31, 66, -35, 37, 20, 30), { osc: { "rFore.bend": [7, 1.6], "rArm.fwd": [3, 1.6] } });
 mo("strongHandBeat", 0.9, P(arm("r", 40, 32, 65, -2), T(3), H(3)), { att: 0.12, rel: 0.35 });
 
 /* ----- الحركات الدرامية ----- */
@@ -353,7 +357,7 @@ mo("shockReaction", 2.6, P(T(-9), H(-10), both(25, 30, 90), sh(10)), { att: 0.1,
 mo("fearReaction", 3, P(T(-5), H(5), both(47, 26, 99, 4), sh(5)), { att: 0.2, face: FACE.fear, osc: { "torso.roll": [1, 6] } });
 mo("concernReaction", 3, P(T(3), H(6), arm("r", 51, 36, 105, -3)), { face: FACE.concern });
 mo("sadReaction", 3.5, P(T(6), H(14, 0, 0, 0.35), sh(-6), both(-12, 14, 39, -14)), { att: 0.9, rel: 0.9, face: FACE.sad });
-mo("angryReaction", 2.6, P(T(4), H(4), both(13, 37, 76, -17), fing("l", FIST, FIST, FIST, FIST), fing("r", FIST, FIST, FIST, FIST)),
+mo("angryReaction", 2.6, P(T(4), H(4), both(13, 37, 76, -17), fing("l", FIST, FIST, FIST, FIST, 0.9), fing("r", FIST, FIST, FIST, FIST, 0.9)),
   { att: 0.2, face: FACE.angry, osc: { "head.roll": [2, 4] } });
 mo("doubtReaction", 2.8, P(H(0, -6, 10), arm("r", 31, 34, 96, -3)), { face: FACE.doubt });
 mo("suspenseReaction", 3.4, P(T(6), H(4), both(16, 46, 59, -35, 2, 20, 30)), { att: 1.2, face: P(FACE.serious, { eyeSquintLeft: .2, eyeSquintRight: .2 }) });
@@ -363,8 +367,8 @@ mo("disbeliefReaction", 2.8, P(T(-6), H(-4, 0, -6), both(15, 30, 45)),
   { att: 0.15, face: P(FACE.surprise, { mouthFrownLeft: .3, mouthFrownRight: .3 }), osc: { "head.yaw": [5, 2] } });
 mo("seriousReaction", 3, P(T(2), H(2)), { att: 0.7, face: FACE.serious, idleDamp: 0.6 });
 mo("emotionalPause", 2.6, P(T(1), H(5)), { att: 0.7, rel: 0.7, face: { browInnerUp: .25, mouthFrownLeft: .15, mouthFrownRight: .15 }, idleDamp: 0.85 });
-mo("revealReaction", 2.4, P(T(4), H(-3), arm("r", 47, 34, 54, 2), fing("r", FLAT, FLAT, FLAT, FLAT)), { att: 0.3, face: P(FACE.brows, { eyeWideLeft: .3, eyeWideRight: .3 }) });
-mo("dangerReaction", 2.6, P(arm("r", 72, 44, 14, 1), fing("r", FLAT, FLAT, FLAT, FLAT), T(3), H(0, -5)), { att: 0.2, face: P(FACE.serious, { eyeWideLeft: .3, eyeWideRight: .3 }) });
+mo("revealReaction", 2.4, P(T(4), H(-3), arm("r", 47, 34, 54, 2), fing("r", FLAT, FLAT, FLAT, FLAT, FLAT)), { att: 0.3, face: P(FACE.brows, { eyeWideLeft: .3, eyeWideRight: .3 }) });
+mo("dangerReaction", 2.6, P(arm("r", 72, 44, 14, 1), fing("r", FLAT, FLAT, FLAT, FLAT, FLAT), T(3), H(0, -5)), { att: 0.2, face: P(FACE.serious, { eyeWideLeft: .3, eyeWideRight: .3 }) });
 
 /* ----- حركات الجسم ----- */
 mo("leanForward", 3.4, P(T(9), H(-2)), { att: 0.7, rel: 0.8 });
@@ -378,14 +382,14 @@ mo("chestOpen", 3.5, P(T(-4), H(-3), arm("l", 0, 18, 15), arm("r", 0, 18, 15), s
 mo("closedPosture", 3.5, P(T(6), both(5, 30, 70, -32, 5, 16), sh(4)), { att: 0.8 });
 mo("confidentPosture", 4, P(T(-2), H(-2), both(5, 15, 18)), { att: 0.8 });
 mo("tiredPosture", 4, P(T(8), H(10), sh(-7), both(-12, 14, 39, -14)), { att: 1, rel: 1, face: { eyeBlinkLeft: .25, eyeBlinkRight: .25, mouthFrownLeft: .15, mouthFrownRight: .15 }, osc: { "torso.pitch": [1, 0.25] } });
-mo("thinkingPosture", 5, P(H(7, 0, 7), arm("r", 51, 36, 105, -3), arm("l", 10, 44, 83, -34, -4, 10), fing("r", 40, 40, 40, 40)), { att: 0.9, rel: 0.9, face: FACE.serious });
+mo("thinkingPosture", 5, P(H(7, 0, 7), arm("r", 51, 36, 105, -3), arm("l", 10, 44, 83, -34, -4, 10), fing("r", 0.2, 0.2, 0.2, 0.2, 0.2)), { att: 0.9, rel: 0.9, face: FACE.serious });
 
 /* ----- القلم ----- */
-const HOLD = fing("r", 35, 40, 40, 40);
+const HOLD = fing("r", 0.15, 0.25, 0.3, 0.3, 0.2);
 mo("holdPen", 2.6, P(arm("r", 24, 34, 92, -6), HOLD, H(2)), { pen: true });
 mo("pointWithPen", 2.6, P(arm("r", 75, 14, 25), HOLD), { pen: true });
 mo("tapPen", 3, P(arm("r", 24, 34, 92, -6), HOLD, H(5, 0, 4)), { pen: true, osc: { "rHand.fwd": [8, 3.2], "rFore.bend": [3, 3.2] } });
-mo("rotatePen", 3, P(arm("r", 24, 34, 92, -6), HOLD), { pen: true, osc: { "rHand.twist": [25, 1.4], "rFore.twist": [10, 1.4], "rIdx.curl": [10, 2.8] } });
+mo("rotatePen", 3, P(arm("r", 24, 34, 92, -6), HOLD), { pen: true, osc: { "rHand.twist": [25, 1.4], "rFore.twist": [10, 1.4], "rIdx.shape": [0.12, 2.8] } });
 mo("raisePen", 2.2, P(arm("r", 66, 9, 78, 11), HOLD, H(-2)), { pen: true });
 mo("lowerPen", 2, P(arm("r", 24, 34, 92, -6), HOLD), { pen: true });
 mo("writeWithPen", 3.5, P(arm("r", -4, 49, 61, -58, 16, 24), arm("l", -1, 48, 55, -55, 14, 28), HOLD, H(8)), { pen: true, osc: { "rHand.side": [10, 2.2], "rHand.fwd": [6, 3.1] } });
@@ -487,6 +491,10 @@ const resolveName = (n) => {
 
 /* ============================ محرك الحركة ============================ */
 const FADE = 0.35;
+const mj = (x) => { x = clamp(x, 0, 1); return x * x * x * (x * (6 * x - 15) + 10); };   // انسيابية (minimum-jerk) كما في الحركة الملتقطة
+/* تأخّر المفاصل البعيدة عن القريبة (الساعد ثم اليد ثم الأصابع) — "overlapping action" */
+const LAGS = { Fore: 0.05, Hand: 0.09, Idx: 0.12, Mid: 0.12, Rng: 0.12, Pnk: 0.12, Thb: 0.12, neck: 0.05, head: 0.10 };
+const lagOf = (k) => LAGS[k.split(".")[0].replace(/^[lr](?=[A-Z])/, "")] || 0;
 let active = [];
 let penVisible = false;
 let volSm = 0, volAvg = 0;
@@ -510,16 +518,17 @@ function groupsOf(m) {
 function envelope(m, lt) {
   if (m.loop) return 1;
   const a = Math.min(m.att, m.dur * 0.45), r = Math.min(m.rel, m.dur * 0.45);
-  if (lt < a) return ss(lt / a);
-  if (lt > m.dur - r) return ss((m.dur - lt) / r);
+  if (lt < a) return mj(lt / a);
+  if (lt > m.dur - r) return mj((m.dur - lt) / r);
   return 1;
 }
-const gw = (i, g, t) => (i.fade[g] == null ? 1 : 1 - ss((t - i.fade[g]) / FADE));
+const gw = (i, g, t) => (i.fade[g] == null ? 1 : 1 - mj((t - i.fade[g]) / FADE));
 
 function startMotion(name, t, ov = {}) {
   const id = M[name] ? name : resolveName(name);
   const base = M[id];
   if (!base) { console.warn("Unknown motion:", name); return; }
+  if (base.mocap) { startMocap(id, t); return; }
   const m = ov.dur ? { ...base, dur: ov.dur } : base;
 
   if (m.clearAll) {
@@ -563,14 +572,19 @@ function evaluate(t) {
     const m = i.m, lt = t - i.start, e = envelope(m, lt) * i.scale;
     const add = (k, v, isOsc) => {
       const g = grpOfKey(k);
-      let w = gw(i, g, t) * e;
+      const lag = lagOf(k);
+      let w = gw(i, g, t) * (lag ? envelope(m, lt - lag) * i.scale : e);
+      if (m.prio >= 0) {                                   // تقليل حركة الجذع والرأس
+        const bn = k.split(".")[0];
+        if (bn === "torso") v *= TORSO_SCALE; else if (bn === "head" || bn === "neck") v *= HEAD_SCALE;
+      }
       if (m.prio <= 0) w *= 1 - (busy[g] || 0);
       if (m.prio < 0) w *= idleScale;
       if (isOsc && m.vol) w *= volK;
       pose[k] = (pose[k] || 0) + v * w;
     };
     for (const k in m.pose) add(k, m.pose[k], false);
-    for (const k in m.osc) { const [a, f, ph = 0] = m.osc[k]; add(k, a * Math.sin(TAU * f * lt + ph), true); }
+    for (const k in m.osc) { const [a, f, ph = 0] = m.osc[k]; add(k, a * Math.sin(TAU * f * (lt - lagOf(k)) + ph), true); }
 
     const fw = gw(i, m.grp || "F", t) * e;
     for (const n in m.face) face[n] = Math.min(1, (face[n] || 0) + m.face[n] * fw);
@@ -581,10 +595,11 @@ function evaluate(t) {
     if (m.lipGain) lipGain *= 1 + (m.lipGain - 1) * fw;
   }
 
-  /* يد مسترخية طبيعياً: الأصابع متقاربة وتنحني تدريجياً (السبابة أقل والخنصر أكثر) */
-  for (const s of ["l", "r"]) for (const f in REST_FINGERS) {
-    pose[`${s}${f}.curl`] = (pose[`${s}${f}.curl`] || 0) + REST_FINGERS[f][0];
-    pose[`${s}${f}.spread`] = (pose[`${s}${f}.spread`] || 0) + REST_FINGERS[f][1];
+  for (const s of ["l", "r"]) {
+    for (const f in BASE_SHAPE) pose[`${s}${f}.shape`] = (pose[`${s}${f}.shape`] || 0) + BASE_SHAPE[f];
+    /* الكتف يرتفع قليلاً مع رفع الذراع (كما في الحركة المرجعية) */
+    const lift = clamp(0.08 * Math.max(0, pose[`${s}Arm.fwd`] || 0), 0, 6);
+    if (lift > 0.01) pose[`${s}Sh.up`] = (pose[`${s}Sh.up`] || 0) + lift;
   }
   return { pose, face, lipGain };
 }
@@ -617,6 +632,7 @@ function applyBlendedMotion(timeSec, intensity = 1) {
   if (intensity !== 1) for (const k in st.pose) st.pose[k] *= intensity;
   resetAllBones();
   applyPose(st.pose);
+  applyHandShapes(st.pose, timeSec);
   return st;
 }
 
@@ -695,10 +711,8 @@ const auto = {
   ambient: null, ambientSince: -9, greeted: false, farewelled: false, silence: 0,
   nextGesture: 4.5, nextHead: 6, nextEmo: 3.8, emoCount: 0, nextBlink: 1.5, lastBeat: -9, lastPause: -9
 };
-const CALM_POOL = ["openHands", "explain", "openOneHand", "smallHandBeat", "handsTogether", "precisionGesture",
-  "handSweep", "pointForward", "bothHandsForward", "smallBodySway", "leanForward", "chestOpen"];
-const ENERGY_POOL = ["strongHandBeat", "forwardEmphasis", "emphasis", "bothHandsForward", "pointForward",
-  "revealReaction", "leanForward", "handSweep", "confidentPosture"];
+const CALM_POOL = ["openHands", "explain", "openOneHand", "smallHandBeat", "handsTogether", "precisionGesture", "smallBodySway"];
+const ENERGY_POOL = ["strongHandBeat", "emphasis", "revealReaction", "smallHandBeat", "openHands", "explain", "precisionGesture"];
 const PEN_POOL = ["holdPen", "tapPen", "rotatePen", "pointWithPen", "writeWithPen", "raisePen", "lowerPen"];
 const HEAD_POOL = ["nodYes", "headTiltLeft", "headTiltRight", "lookLeft", "lookRight", "lookAtCamera", "lookUp"];
 /* التعابير التلقائية حسب شدة الصوت (الاسم، الوزن) */
@@ -744,8 +758,14 @@ function runScheduler(t, dt, vol) {
   }
   if (timeline) return;
 
-  if (!auto.greeted) { auto.greeted = true; startMotion("greeting", t); return; }
+  if (!auto.greeted) {
+    auto.greeted = true;
+    startMotion(mocap && MOCAP_INTRO && mocap.clips[MOCAP_INTRO] ? MOCAP_INTRO : "greeting", t);
+    return;
+  }
   if (totalDuration && totalDuration - t < 3.8) { auto.farewelled = true; startMotion("farewell", t); return; }
+
+  if (mocapBusy(t)) return;
 
   if (auto.silence > 0.9 && t - auto.lastPause > 6) {
     auto.lastPause = t; startMotion(pick(["emotionalPause", "thinkingPosture"]), t);
@@ -966,6 +986,92 @@ function addAvatarLights(info) {
 /* ثابتة: لا زوم ولا تحريك (الدالة موجودة للتوافق فقط) */
 function updateYouTubeCamera() {}
 
+/* ============================ شكل اليد (من الحركة الملتقطة) ============================ */
+/*
+  HAND_FLAT = كفّ مفرودة (لقطة التحية)، HAND_FIST = يد مسترخية (لقطة البداية)؛ كلاهما من intro.fbx على عظام شخصيتك.
+  القيمة 0 = مفرودة، 1 = مسترخية، وما بعد 1 يكمل الانحناء حتى القبضة. التدرّج بين الأصابع والإبهام من بيانات الحركة نفسها.
+*/
+const HAND_FLAT = { thumb1: [0.2884, 0.3299, -0.1747, 0.8817], thumb2: [-0.1899, 0.0178, 0.0549, 0.9801], thumb3: [-0.0107, -0.0061, 0.0031, 0.9999], index1: [0.0661, 0.0042, 0.0468, 0.9967], index2: [0.0093, 0.0010, 0.0191, 0.9998], index3: [-0.0358, -0.0021, -0.0128, 0.9993], middle1: [-0.0130, 0.0026, 0.0295, 0.9995], middle2: [0.0539, -0.0002, 0.0062, 0.9985], middle3: [0.0450, -0.0038, 0.0034, 0.9990], ring1: [0.0142, 0.0039, -0.0044, 0.9999], ring2: [0.0598, 0.0002, 0.0094, 0.9982], ring3: [0.0108, -0.0036, -0.0022, 0.9999], pinky1: [0.0504, 0.0068, -0.0041, 0.9987], pinky2: [0.0622, -0.0042, 0.0050, 0.9980], pinky3: [0.0907, 0.0064, 0.0041, 0.9958] };
+const HAND_FIST = { thumb1: [0.1519, 0.3946, -0.1162, 0.8988], thumb2: [-0.2031, 0.0581, 0.0710, 0.9749], thumb3: [-0.0079, -0.0059, 0.0027, 0.9999], index1: [0.2735, 0.0110, 0.0500, 0.9605], index2: [0.5662, -0.0004, 0.0617, 0.8219], index3: [0.5545, -0.0079, 0.0366, 0.8314], middle1: [0.3365, 0.0070, 0.0705, 0.9390], middle2: [0.6763, 0.0017, 0.0562, 0.7345], middle3: [0.6923, -0.0020, 0.0532, 0.7197], ring1: [0.4084, 0.0170, 0.0545, 0.9110], ring2: [0.5547, 0.0004, 0.0490, 0.8306], ring3: [0.5839, -0.0035, 0.0431, 0.8107], pinky1: [0.4666, 0.0129, 0.0700, 0.8816], pinky2: [0.3632, -0.0051, 0.0283, 0.9313], pinky3: [0.3463, 0.0058, 0.0248, 0.9378] };
+const HAND_FINGERS = { Idx: "index", Mid: "middle", Rng: "ring", Pnk: "pinky", Thb: "thumb" };
+const BASE_SHAPE = { Idx: 0.30, Mid: 0.34, Rng: 0.38, Pnk: 0.42, Thb: 0.35 };
+const handRig = [];
+const _qd = new Q();
+
+function buildHandRig() {
+  for (const side of ["left", "right"]) for (const key in HAND_FINGERS) for (const k of [1, 2, 3]) {
+    const fname = HAND_FINGERS[key];
+    const bone = boneMap.get(`${side}hand${fname}${k}`);
+    if (!bone) continue;
+    const qa = new Q().fromArray(HAND_FLAT[`${fname}${k}`]), qb = new Q().fromArray(HAND_FIST[`${fname}${k}`]);
+    if (side === "left") { qa.set(qa.x, -qa.y, -qa.z, qa.w); qb.set(qb.x, -qb.y, -qb.z, qb.w); }   // انعكاس اليمين إلى اليسار
+    const rel = qa.clone().invert().multiply(qb);
+    if (rel.w < 0) rel.set(-rel.x, -rel.y, -rel.z, -rel.w);
+    const angle = 2 * Math.acos(clamp(rel.w, -1, 1)), sn = Math.sqrt(1 - rel.w * rel.w);
+    const axis = sn < 1e-6 ? new V3(1, 0, 0) : new V3(rel.x / sn, rel.y / sn, rel.z / sn);
+    handRig.push({ side: side[0], key, bone, qa, axis, angle });
+  }
+}
+
+function applyHandShapes(pose, t) {
+  for (const h of handRig) {
+    let v = pose[`${h.side}${h.key}.shape`] ?? BASE_SHAPE[h.key];
+    v += 0.035 * Math.sin(TAU * (0.21 + 0.05 * (h.key.charCodeAt(0) % 5)) * t + h.key.length);   // نبض خفيف حتى لا تبدو اليد متجمّدة
+    h.bone.quaternion.copy(h.qa).multiply(_qd.setFromAxisAngle(h.axis, h.angle * clamp(v, 0, 1.9)));
+  }
+}
+
+/* ============================ الحركات الملتقطة (Mocap من FBX) ============================ */
+/*
+  mocap.json يحوي حركات Mixamo محوّلة إلى عظام شخصيتك (انظر tools/fbx_to_mocap.py).
+  أثناء تشغيل الحركة تقود الذراعين واليدين والأصابع والجذع والرأس، وتبقى الشفاه والرمش والتعابير كما هي.
+*/
+let mocap = null, mocapPlay = null;
+const _qa = new Q(), _qb = new Q();
+
+async function loadMocap() {
+  try {
+    const res = await fetch(MOCAP_FILE);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    mocap = await res.json();
+  } catch (e) {
+    console.warn("No mocap file (" + MOCAP_FILE + "): procedural gestures only.");
+    return;
+  }
+  for (const name of Object.keys(mocap.clips)) {
+    const c = mocap.clips[name];
+    M[name] = { name, dur: c.dur, pose: {}, osc: {}, face: {}, faceOsc: {}, att: 0, rel: 0, prio: 1, mocap: true };
+    ALIAS[name.toLowerCase().replace(/[^a-z0-9]/g, "")] = name;
+    if (/^(talk|gesture|explain)/i.test(name)) CALM_POOL.push(name);   // حركات الكلام تدخل في الاختيار التلقائي
+  }
+  console.log("Mocap clips:", Object.keys(mocap.clips).join(", "));
+}
+
+function startMocap(name, t) {
+  if (!mocap || !mocap.clips[name]) return;
+  mocapPlay = { clip: mocap.clips[name], start: t, blendIn: t < 0.05 ? 0 : MOCAP_BLEND };
+}
+const mocapBusy = (t) => !!mocapPlay && t - mocapPlay.start < mocapPlay.clip.dur;
+
+/* يطبّق الحركة الملتقطة فوق النتيجة الحالية ويعيد وزنها (0 = غير مفعّلة) */
+function applyMocap(t) {
+  if (!mocapPlay) return 0;
+  const c = mocapPlay.clip, lt = t - mocapPlay.start;
+  if (lt < 0) return 0;
+  if (lt > c.dur) { mocapPlay = null; return 0; }
+  const wIn = mocapPlay.blendIn > 0 ? ss(lt / mocapPlay.blendIn) : 1;
+  const w = Math.min(wIn, ss((c.dur - lt) / MOCAP_BLEND));
+  const f = lt * mocap.fps, i0 = Math.min(Math.floor(f), c.frames - 1), i1 = Math.min(i0 + 1, c.frames - 1), u = f - i0;
+  for (const nm in c.bones) {
+    const bone = boneMap.get(nm);
+    if (!bone) continue;
+    const arr = c.bones[nm];
+    _qa.fromArray(arr[i0]); _qb.fromArray(arr[i1]); _qa.slerp(_qb, u);
+    bone.quaternion.slerp(_qa, w);
+  }
+  return w;
+}
+
 /* ============================ الدالة التي يستدعيها render.js ============================ */
 window.renderFrame = function (timeSec = 0, deltaSec = 1 / 30, volume = 0) {
   if (modelReady) {
@@ -973,7 +1079,8 @@ window.renderFrame = function (timeSec = 0, deltaSec = 1 / 30, volume = 0) {
     volAvg = volAvg * 0.985 + volume * 0.015;
     runScheduler(timeSec, deltaSec, volume);
     const st = applyBlendedMotion(timeSec, 1);
-    try { resolveArmCollisions(); } catch (e) { console.warn("collision:", e.message); }
+    const mw = applyMocap(timeSec);
+    if (mw < 0.05) { try { resolveArmCollisions(); } catch (e) { console.warn("collision:", e.message); } }
     updateFace(volume, st.face, st.lipGain);
     if (pen) pen.visible = penVisible;
     updateYouTubeCamera(timeSec);
@@ -992,6 +1099,7 @@ async function init() {
   registerModelObjects();
   measureTorso();                          // مقطع الجذع من الشبكة (وضع T الأصلي)
   prepareRig();
+  buildHandRig();
 
   const b0 = new THREE.Box3().setFromObject(model);
   modelHeight = Math.max(b0.max.y - b0.min.y, 0.1);
@@ -1000,6 +1108,7 @@ async function init() {
   placeAvatar(b0.min.y);
   const info = calculateCamera();
   await setupBackground();
+  await loadMocap();
   addAvatarLights(info);
 
   modelReady = true;
