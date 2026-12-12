@@ -288,15 +288,15 @@ function setMorph(name, v) {
    ============================================================================ */
 const FACE = {
   smile:    { mouthSmileLeft: .5, mouthSmileRight: .5, cheekSquintLeft: .25, cheekSquintRight: .25 },
-  serious:  { browDownLeft: .3, browDownRight: .3, mouthPressLeft: .25, mouthPressRight: .25 },
-  sad:      { browInnerUp: .7, mouthFrownLeft: .55, mouthFrownRight: .55, eyeSquintLeft: .15, eyeSquintRight: .15 },
+  serious:  { browDownLeft: .14, browDownRight: .14, eyeSquintLeft: .06, eyeSquintRight: .06 },
+  sad:      { browInnerUp: .6, mouthFrownLeft: .3, mouthFrownRight: .3, eyeSquintLeft: .12, eyeSquintRight: .12 },
   angry:    { browDownLeft: .9, browDownRight: .9, noseSneerLeft: .4, noseSneerRight: .4, eyeSquintLeft: .35, eyeSquintRight: .35, mouthPressLeft: .35, mouthPressRight: .35 },
   fear:     { browInnerUp: .8, browOuterUpLeft: .4, browOuterUpRight: .4, eyeWideLeft: .8, eyeWideRight: .8, mouthStretchLeft: .4, mouthStretchRight: .4 },
   surprise: { browInnerUp: .8, browOuterUpLeft: .85, browOuterUpRight: .85, eyeWideLeft: .9, eyeWideRight: .9, jawOpen: .28 },
-  doubt:    { browDownLeft: .55, browOuterUpRight: .65, eyeSquintLeft: .3, mouthFrownLeft: .3, mouthPressRight: .25 },
-  confused: { browInnerUp: .5, browDownLeft: .35, browOuterUpRight: .4, mouthFrownLeft: .2, mouthFrownRight: .2, eyeSquintRight: .15 },
+  doubt:    { browDownLeft: .4, browOuterUpRight: .5, eyeSquintLeft: .2 },
+  confused: { browInnerUp: .45, browDownLeft: .25, browOuterUpRight: .35, eyeSquintRight: .12 },
   relief:   { mouthSmileLeft: .4, mouthSmileRight: .4, eyeBlinkLeft: .3, eyeBlinkRight: .3, browInnerUp: .25 },
-  concern:  { browInnerUp: .6, browDownLeft: .15, browDownRight: .15, mouthFrownLeft: .25, mouthFrownRight: .25 },
+  concern:  { browInnerUp: .45, browDownLeft: .08, browDownRight: .08 },
   brows:    { browInnerUp: .6, browOuterUpLeft: .7, browOuterUpRight: .7 },
   frown:    { browDownLeft: .8, browDownRight: .8 },
   blink:    { eyeBlinkLeft: 1, eyeBlinkRight: 1 }
@@ -482,7 +482,7 @@ emo("sarcasm", { mouthSmileLeft: .7, mouthSmileRight: .08, mouthDimpleLeft: .45,
   eyeSquintLeft: .4, eyeLookOutLeft: .35, eyeLookInRight: .35, cheekSquintLeft: .25 }, { dur: 3.4, pose: H(-2, 0, 6) });
 emo("mock", { mouthSmileLeft: .8, mouthSmileRight: .2, mouthUpperUpLeft: .3, mouthDimpleLeft: .5, browOuterUpLeft: .5, browDownRight: .2, eyeSquintRight: .3 },
   { dur: 3.2, pose: H(-4, 0, -5) });
-emo("worry", P({ browInnerUp: .85, mouthPressLeft: .15, mouthPressRight: .15 }, S2("mouthFrown", .25), S2("eyeWide", .15), S2("browDown", .08)),
+emo("worry", P({ browInnerUp: .6 }, S2("eyeWide", .10), S2("browDown", .05)),
   { dur: 3.6, att: 0.6, pose: H(3, 0, 4) });
 emo("anxious", P({ browInnerUp: 1, mouthStretchLeft: .25, mouthStretchRight: .25 }, S2("mouthFrown", .3), S2("eyeWide", .35)),
   { dur: 3.6, pose: H(2, 0, 3), osc: { "head.yaw": [1.2, 3.2], "torso.roll": [0.6, 3.2] } });
@@ -500,9 +500,9 @@ emo("surprise", FACE.surprise, { dur: 2.6, att: 0.15, pose: H(-4) });
 emo("shock", P(FACE.surprise, { jawOpen: .55 }), { dur: 3, att: 0.1, pose: P(H(-6), T(-3)) });
 emo("confusion", FACE.confused, { dur: 3.2, pose: H(0, 0, 6), osc: { "head.yaw": [5, 0.7] } });
 emo("doubt", FACE.doubt, { dur: 3, pose: H(0, -5, 8) });
-emo("skeptical", P(S2("eyeSquint", .3), { browDownLeft: .45, browOuterUpRight: .55, mouthPressLeft: .3, mouthLeft: .25, mouthFrownRight: .2 }),
+emo("skeptical", P(S2("eyeSquint", .22), { browDownLeft: .35, browOuterUpRight: .45 }),
   { dur: 3.2, pose: H(-2, 0, -5) });
-emo("thinking", { browInnerUp: .3, mouthPucker: .2, mouthLeft: .3, eyeLookUpLeft: .5, eyeLookUpRight: .5 }, { dur: 3.6, pose: H(-6, -8, 6) });
+emo("thinking", { browInnerUp: .22, browOuterUpRight: .15, eyeLookUpLeft: .3, eyeLookUpRight: .3 }, { dur: 3.6, pose: H(0, -4, 4) });
 emo("curious", P({ browInnerUp: .5 }, S2("browOuterUp", .4), S2("eyeWide", .2), S2("mouthSmile", .2)), { dur: 3, pose: H(2, 0, 8) });
 emo("excited", P(S2("mouthSmile", .85), S2("cheekSquint", .45), S2("eyeWide", .35), S2("browOuterUp", .5), { browInnerUp: .4, jawOpen: .15 }),
   { dur: 3.4, att: 0.25, osc: { "head.pitch": [2, 3], "torso.pitch": [0.8, 3] } });
@@ -513,12 +513,12 @@ emo("tired", P(S2("eyeBlink", .45), S2("mouthFrown", .12)), { dur: 3.6, att: 0.9
 emo("bored", P(S2("eyeBlink", .4), S2("browDown", .15), S2("mouthPress", .15)), { dur: 3.6, pose: H(3, 0, 4) });
 emo("relief", FACE.relief, { dur: 3.2, pose: H(-4), osc: { "torso.pitch": [1.2, 0.35] } });
 emo("serious", FACE.serious, { dur: 3, pose: H(2) });
-emo("determined", P(S2("browDown", .6), S2("mouthPress", .5), S2("eyeSquint", .2), { jawForward: .15 }), { dur: 3, pose: H(3) });
+emo("determined", P(S2("browDown", .35), S2("eyeSquint", .12)), { dur: 3, pose: H(2) });
 emo("suspicious", P(S2("eyeSquint", .6), S2("mouthPress", .2), { browDownLeft: .4, browDownRight: .2, mouthLeft: .2, eyeLookOutLeft: .4, eyeLookInRight: .4 }),
   { dur: 3.2, pose: H(0, 0, -4) });
 emo("sly", P({ mouthSmileLeft: .5, mouthSmileRight: .45, browOuterUpLeft: .3 }, S2("eyeSquint", .4), S2("mouthDimple", .3)), { dur: 3.2, pose: H(2, 0, 5) });
 emo("love", P(S2("mouthSmile", .45), S2("cheekSquint", .35), S2("eyeSquint", .3), { browInnerUp: .25, mouthPucker: .1 }), { dur: 3.6, att: 0.7, pose: H(0, 0, 7) });
-emo("deadpan", S2("mouthPress", .2), { dur: 3 });
+emo("deadpan", {}, { dur: 3 });
 
 /* أسماء عربية (تعمل في emotions.json و timeline.json) */
 const AR_ALIAS = {
@@ -1133,7 +1133,7 @@ function buildLipTracks() {
   let r1 = 0, r2 = 0, r3 = 0, closePulse = 0;
   for (let i = 0; i < n; i++) {
     const v = v3[i], vn = clamp(v / Vref, 0, 1);
-    if (v < 0.03) { closePulse *= 0.5; T.cls[i] = 0.10; r3 = r2; r2 = r1; r1 = 0; continue; }          // صمت: شفتان مغلقتان برفق
+    if (v < 0.03) { closePulse *= 0.5; T.cls[i] = 0; r3 = r2; r2 = r1; r1 = 0; continue; }              // صمت: شفتان مسترخيتان (بلا ضغط)
     const frac = clamp((A.hi[i] - 0.25) / 0.45, 0, 1);
     const o = useF ? clamp((A.f1[i] - f1lo) / (f1hi - f1lo), 0, 1) : 0.5;
     const sp = useF ? clamp((A.f2[i] - f2lo) / (f2hi - f2lo), 0, 1) : clamp((A.cen[i] - 1100) / 1200, 0, 1);
@@ -1147,7 +1147,7 @@ function buildLipTracks() {
     T.fun[i] = vn * 0.40 * rnd; T.puc[i] = vn * 0.20 * rnd;
     T.str[i] = vn * (0.28 * spr + 0.30 * frac);
     T.low[i] = j * 0.45 * (0.4 + 0.6 * o); T.up[i] = j * 0.12 + 0.08 * frac * vn;
-    T.cls[i] = closePulse * 0.6;
+    T.cls[i] = closePulse * 0.35;
   }
   for (const k in T) {                                           // تنعيم غير متماثل ثم تقديم إطار واحد
     const a = T[k], out = new Float32Array(n);
@@ -1266,8 +1266,8 @@ const MOOD_OF = {
   thinking: "think", curious: "think", doubt: "think", skeptical: "think", confusion: "think",
   sarcasm: "sarcasm", smirk: "sarcasm", mock: "sarcasm", sly: "sarcasm", deadpan: "sarcasm", surprise: "surprise", shock: "surprise"
 };
-const EMO_LOW = [["serious", .22], ["concern", .10], ["thinking", .16], ["sad", .05], ["worry", .06], ["curious", .14], ["smile", .27]];
-const EMO_MID = [["smile", .40], ["curious", .14], ["thinking", .08], ["smirk", .06], ["serious", .10], ["chuckle", .08], ["concern", .04], ["proud", .10]];
+const EMO_LOW = [["serious", .14], ["thinking", .16], ["curious", .18], ["smile", .52]];
+const EMO_MID = [["smile", .40], ["curious", .14], ["thinking", .08], ["smirk", .06], ["serious", .08], ["chuckle", .10], ["proud", .12]];
 const EMO_HIGH = [["excited", .22], ["smile", .28], ["bigSmile", .12], ["surprise", .08], ["chuckle", .14], ["proud", .08], ["laugh", .08]];
 
 function setMood(name, t, dur) {
@@ -1544,7 +1544,7 @@ function smileBurst(t, amp, dur) {
   setMood("smile", t, dur);
 }
 function smileStep(t, dt) {
-  let target = D.speaking ? 0.10 : 0.12;
+  let target = D.speaking ? 0.13 : 0.15;
   if (D.mood === "happy" || D.mood === "excited") target = Math.max(target, 0.20);
   else if (D.mood === "low" || D.mood === "serious") target *= 0.4;
   for (const b of sm.bursts) {
@@ -1662,7 +1662,7 @@ function updateFace(faceMap, lipGain, t) {
     const sm2 = (cur, target, up = 0.6, down = 0.4) => cur + (target - cur) * (target > cur ? up : down);
     lip.jaw = sm2(lip.jaw, jawT, 0.7, 0.45); lip.fun = sm2(lip.fun, round * vn * 0.40 * g); lip.puc = sm2(lip.puc, round * vn * 0.20 * g);
     lip.str = sm2(lip.str, wide * vn * 0.30 + (h > 0.4 ? 0.08 * vn : 0)); lip.low = sm2(lip.low, jawT * 0.40 * openW, 0.7, 0.45);
-    lip.up = sm2(lip.up, jawT * 0.12 * (0.4 + 0.6 * openW)); lip.cls = sm2(lip.cls, v < 0.03 ? 0.10 : lip.closePulse * 0.6, 0.7, 0.5);
+    lip.up = sm2(lip.up, jawT * 0.12 * (0.4 + 0.6 * openW)); lip.cls = sm2(lip.cls, v < 0.03 ? 0 : lip.closePulse * 0.35, 0.7, 0.5);
   }
   const vn2 = clamp(v / (A.has ? Math.max(0.15, A.hi90) : 0.35), 0, 1);
   const jl = 0.03 * vn2 * nz(t * 2, 21);
@@ -1673,7 +1673,7 @@ function updateFace(faceMap, lipGain, t) {
     mouthStretchLeft: lip.str, mouthStretchRight: lip.str,
     mouthLowerDownLeft: lip.low, mouthLowerDownRight: lip.low,
     mouthUpperUpLeft: lip.up, mouthUpperUpRight: lip.up,
-    mouthClose: lip.cls, mouthPressLeft: lip.cls * 0.5, mouthPressRight: lip.cls * 0.5,
+    mouthClose: lip.cls * clamp(lip.jaw / 0.12, 0, 1), mouthPressLeft: lip.cls * 0.2, mouthPressRight: lip.cls * 0.2,
     mouthSmileLeft: 0.02 + lip.str * 0.30, mouthSmileRight: 0.02 + lip.str * 0.30,
     browInnerUp: vn2 * 0.15,
     browOuterUpLeft: 0.10, browOuterUpRight: 0.10
