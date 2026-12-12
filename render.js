@@ -62,6 +62,7 @@ function fft(re, im) {
 
 function computeFeatures(samples, samplesPerFrame, totalFrames) {
   const vol = new Array(totalFrames), cen = new Array(totalFrames), hi = new Array(totalFrames);
+  const f1 = new Array(totalFrames), f2 = new Array(totalFrames);
   const re = new Float64Array(FFT_N), im = new Float64Array(FFT_N);
   const binHz = SAMPLE_RATE / FFT_N;
   for (let i = 0; i < totalFrames; i++) {
@@ -70,7 +71,7 @@ function computeFeatures(samples, samplesPerFrame, totalFrames) {
     for (let j = 0; j < samplesPerFrame; j++) sum += Math.abs(samples[start + j]);
     const v = Math.min(sum / samplesPerFrame / 7500, 1.0);
     vol[i] = Math.round(v * 10000) / 10000;
-    if (v < 0.02) { cen[i] = 0; hi[i] = 0; continue; }
+    if (v < 0.02) { cen[i] = 0; hi[i] = 0; f1[i] = 0; f2[i] = 0; continue; }
     const c0 = start + (samplesPerFrame >> 1) - (FFT_N >> 1);
     for (let k = 0; k < FFT_N; k++) {
       const idx = c0 + k;
@@ -78,17 +79,21 @@ function computeFeatures(samples, samplesPerFrame, totalFrames) {
       im[k] = 0;
     }
     fft(re, im);
-    let tot = 0, wsum = 0, high = 0;
+    let tot = 0, wsum = 0, high = 0, eLo = 0, wLo = 0, eMi = 0, wMi = 0;
     for (let b = Math.ceil(100 / binHz); b < Math.floor(8000 / binHz); b++) {
       const e = re[b] * re[b] + im[b] * im[b], f = b * binHz;
       tot += e;
       if (f <= 6000) wsum += e * f;
       if (f >= 3000) high += e;
+      if (f >= 150 && f < 1000) { eLo += e; wLo += e * f; }          // تقريب F1: انفتاح الفم (a مقابل i و u)
+      else if (f >= 1000 && f < 3500) { eMi += e; wMi += e * f; }    // تقريب F2: انبساط الشفتين (i) أو استدارتهما (u)
     }
     cen[i] = tot > 0 ? Math.round(wsum / tot) : 0;
     hi[i] = tot > 0 ? Math.round((high / tot) * 100) / 100 : 0;
+    f1[i] = eLo > 0 ? Math.round(wLo / eLo) : 0;
+    f2[i] = eMi > 0 ? Math.round(wMi / eMi) : 0;
   }
-  return { fps: FPS, vol, cen, hi };
+  return { fps: FPS, vol, cen, hi, f1, f2 };
 }
 
 async function main() {
@@ -121,6 +126,8 @@ async function main() {
   /* ---------- ملفات التحكم الاختيارية (بدونها يعمل كل شيء تلقائياً) ---------- */
   const timeline = readJsonIfExists('timeline.json', 'motion events');   // حركات الجسم
   const emotions = readJsonIfExists('emotions.json', 'emotion events');  // المشاعر والتعابير
+  const settings = fs.existsSync('settings.json') ? JSON.parse(fs.readFileSync('settings.json', 'utf8')) : null;   // ضبط الأرقام دون تعديل الكود
+  if (settings) console.log('Loaded settings.json:', Object.keys(settings).join(', '));
 
   /* ---------- صورة الخلفية ---------- */
   const bgFile = fs.readdirSync(ROOT).find((f) => /^background\.(jpe?g|png|webp)$/i.test(f));
@@ -161,6 +168,7 @@ async function main() {
       ]
     });
     const page = await browser.newPage();
+    if (settings) await page.evaluateOnNewDocument((st) => { window.__SETTINGS__ = st; }, settings);
     page.on('console', (msg) => console.log('BROWSER:', msg.text()));
     page.on('pageerror', (err) => console.error('PAGE ERROR:', err));
 
@@ -176,7 +184,14 @@ async function main() {
     if (timeline) await page.evaluate((tl) => window.setTimeline(tl), timeline);
     if (emotions) await page.evaluate((em) => window.setEmotions(em), emotions);
 
-    /* ---------- الإطارات ---------- */
+    /* ---------- الإطارات (الكتابة على القرص تتم بالتوازي لتسريع الرسم) ---------- */
+    const pending = new Set();
+    let writeError = null;
+    const writeFrame = (name, b64) => {
+      const p = fs.promises.writeFile(name, b64, 'base64').catch((e) => { writeError = e; }).finally(() => pending.delete(p));
+      pending.add(p);
+    };
+    const t0 = Date.now();
     let smoothVol = 0;
     for (let i = 0; i < totalFrames; i++) {
       const rawVol = features.vol[i];
@@ -186,10 +201,17 @@ async function main() {
         (t, dt, v) => window.renderFrame(t, dt, v),
         i * deltaSec, deltaSec, smoothVol
       );
-      fs.writeFileSync(`frames/frame_${String(i).padStart(5, '0')}.png`, base64, 'base64');
+      writeFrame(`frames/frame_${String(i).padStart(5, '0')}.png`, base64);
+      if (pending.size >= 8) await Promise.race(pending);
+      if (writeError) throw writeError;
 
-      if (i % 300 === 0) console.log(`Progress: ${i} / ${totalFrames} frames rendered`);
+      if (i % 300 === 0) {
+        const el = (Date.now() - t0) / 1000;
+        console.log(`Progress: ${i} / ${totalFrames} frames rendered (${el.toFixed(0)}s, ${i ? (i / el).toFixed(1) : '0'} fps)`);
+      }
     }
+    await Promise.all(pending);
+    if (writeError) throw writeError;
     console.log('All frames rendered successfully!');
   } finally {
     if (browser) await browser.close();
