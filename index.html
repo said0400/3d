@@ -34,39 +34,60 @@ const BACKGROUND_BLUR = 0;            // تمويه الخلفية بالبكس�
 const BACKGROUND_BRIGHTNESS = 1.0;    // سطوع الخلفية
 const FALLBACK_BACKGROUND = 0x1a1210; // لون احتياطي إن لم توجد صورة
 
-const FRAMING = { headroom: 0.09, bottom: 0.47 };  // headroom: الفراغ فوق الرأس (نسبة من ارتفاع الإطار) | bottom: أسفل الإطار (0.5 = الحوض)
-const CAMERA_EYE_LEVEL = true;        // الكاميرا بمستوى عيني الشخصية تقريباً (لتواصل بصري طبيعي) مع بقاء التأطير كما هو
-const CAMERA_BELOW_EYES = 0.02;       // متر: الكاميرا أخفض من العينين بهذا القدر
-const CAMERA_HEIGHT_OFFSET = 0;       // يُستعمل فقط إذا CAMERA_EYE_LEVEL = false
+/* ============================================================================
+   القيم القابلة للضبط. يمكنك تغييرها هنا، أو (الأسهل) إنشاء ملف settings.json بجانب index.html
+   يحوي المفاتيح التي تريد تغييرها فقط، مثال:   { "lipGain": 0.7, "gestureScale": 0.45, "gazeAway": 0.2 }
+   ============================================================================ */
+const DEFAULTS = {
+  /* الإطار والكاميرا */
+  headroom: 0.09,            // الفراغ فوق الرأس (نسبة من ارتفاع الإطار)
+  bottom: 0.47,              // أسفل الإطار كنسبة من طول الشخصية (0.5 = الحوض)
+  cameraEyeLevel: true,      // الكاميرا بمستوى العينين (تواصل بصري طبيعي) مع بقاء التأطير
+  cameraBelowEyes: 0.02,     // متر: الكاميرا أخفض من العينين بهذا القدر
+  cameraHeightOffset: 0,     // يُستعمل فقط إذا cameraEyeLevel = false (متر، + أعلى)
+  /* السلوك التلقائي */
+  autoGestures: true,        // إيماءات اليدين أثناء الكلام
+  autoEmotions: true,        // تعابير الوجه
+  autoHead: true,            // إيماءات الرأس مع التأكيد
+  autoGaze: true,            // حركة العينين والنظر
+  autoIntroOutro: true,      // تلويح في البداية والنهاية
+  laughAuto: true,           // اكتشاف الضحك في الصوت
+  introClip: "waving", introSpeed: 1.2,
+  outroClip: "waving", outroSpeed: 1.2, outroLen: 4.2,
+  /* القوة والنعومة */
+  gestureScale: 0.55,        // قوة حركات اليدين (0.4 هادئة جداً ... 0.8 واضحة)
+  handLift: 0.25,            // رفع اليدين قليلاً أثناء الكلام (0 = بدون)
+  fingerLife: 0.6,           // حياة الأصابع الدقيقة
+  beatGestures: false,       // نبضات اليد عند كل تأكيد (مطفأة)
+  lipGain: 0.85,             // حركة الفم مع الصوت (0.6 هادئة ... 1.1 أوضح)
+  smileAmount: 0.9,          // قوة الابتسامات التلقائية
+  breathAmount: 0.8,         // قوة التنفس
+  /* الوضعية والنظر */
+  headPitchDown: 2.0,        // درجات: انخفاض الذقن
+  torsoLean: 2.0,            // درجات: ميل خفيف للأمام
+  eyeContact: true,          // العينان تبقيان على الكاميرا حتى لو تحرك الرأس
+  gazeAway: 0.35,            // تكرار النظر بعيداً (0 = أبداً، 1 = كثيراً)
+  /* أخرى */
+  armCollision: true,        // يمنع دخول الذراعين في الجسم والرأس
+  jawTeeth: true             // تحريك الأسنان السفلية مع الفك
+};
+const CFG = { ...DEFAULTS };
+try {
+  const st = window.__SETTINGS__ || {};
+  for (const k of Object.keys(st)) {
+    if (k in DEFAULTS && typeof st[k] === typeof DEFAULTS[k]) CFG[k] = st[k];
+    else console.warn("settings.json: unknown or invalid key '" + k + "' (ignored)");
+  }
+} catch (e) { /* لا شيء */ }
+
 const BASE_FOV = 30;
 const AVATAR_LIGHT = 1.0;
 
 /* ---- الحركة ---- */
 const MOCAP_FILE = "mocap.json";      // الحركات الملتقطة (أنشئها بـ tools/fbx_to_mocap.py)
-const GESTURE_SCALE = 0.55;           // قوة حركات اليدين والذراعين (0.4 هادئة جداً ... 0.8 واضحة). مقدّم محتوى: 0.5 إلى 0.6
-const AUTO_GESTURES = true;           // حركات اليدين التلقائية أثناء الكلام
-const AUTO_EMOTIONS = true;           // تعابير الوجه التلقائية
-const AUTO_HEAD = true;               // إيماءات الرأس مع نبرات التأكيد
-const AUTO_GAZE = true;               // حركة العينين والنظر
-const AUTO_INTRO_OUTRO = true;        // تلويح في البداية وفي النهاية
-const INTRO_CLIP = "waving", INTRO_SPEED = 1.2;
-const OUTRO_CLIP = "waving", OUTRO_SPEED = 1.2, OUTRO_LEN = 4.2;
-const ARM_COLLISION = true;           // يمنع دخول الذراعين واليدين في الجسم والرأس
 const TORSO_SCALE = 0.6;              // (للحركات البرمجية الاحتياطية)
 const HEAD_SCALE = 0.5;
 const LEAD = 0.30;                    // استباق الصوت بالثواني (يعمل عند وجود تحليل الصوت الكامل)
-const LIP_GAIN = 0.85;                // حركة الفم مع الصوت (0.7 هادئة ... 1.2 أوضح)
-const HAND_LIFT = 0.25;               // رفع اليدين قليلاً أثناء الكلام (0 = بدون)
-const HEAD_PITCH_DOWN = 2.0;          // درجات: الذقن منخفضة قليلاً كإنسان جالس يخاطب الكاميرا
-const TORSO_LEAN = 2.0;               // درجات: ميل خفيف للأمام
-const EYE_CONTACT = true;             // العينان تبقيان على الكاميرا حتى لو تحرك الرأس
-const GAZE_AWAY = 0.35;               // تكرار النظر بعيداً (0 = لا ينظر بعيداً أبداً، 1 = كثيراً)
-const LAUGH_AUTO = true;              // اكتشاف الضحك في الصوت وإظهاره على الوجه والكتفين
-const BREATH_AMOUNT = 0.8;            // قوة التنفس (0 = بدون ... 1.5 = ظاهر أكثر)
-const SMILE_AMOUNT = 0.9;             // قوة الابتسامات التلقائية
-const FINGER_LIFE = 0.6;              // حياة الأصابع الدقيقة (0 = بدون)
-const BEAT_GESTURES = false;          // نبضات اليد مع نبرات التأكيد (مطفأة: مقدّم المحتوى لا يحرّك يده عند كل كلمة)
-const JAW_TEETH = true;               // تحريك الأسنان السفلية مع الفك
 const USE_PEN = false;
 const PALM_TWIST = 1.0;
 const VOL = { silence: 0.05, talk: 0.18, fast: 0.40, spike: 0.55 };
@@ -883,7 +904,7 @@ function startClip(name, t, ov = {}) {
   let speed = ov.speed || 1;
   if (ov.dur && !ov.speed) speed = clamp(clip.dur / ov.dur, 0.5, 2.5);
   const k = clamp(Number(ov.intensity ?? 1), 0, 1.5);
-  const scale = meta.fixed ? Math.min(1, 0.9 * k) : clamp((ov.scale ?? GESTURE_SCALE) * k * (ov.scale == null && meta.big ? 0.7 : 1), 0.1, 1.2);
+  const scale = meta.fixed ? Math.min(1, 0.9 * k) : clamp((ov.scale ?? CFG.gestureScale) * k * (ov.scale == null && meta.big ? 0.7 : 1), 0.1, 1.2);
   const L = mkLayer(name, t, { speed, off: ov.from || 0, scale, mask: ov.mask, fin: 0.35, fout: 0.45 });
   for (const X of layers) {
     if (X.role === "accent" && masksConflict(X.mask, L.mask) && X.t1 > t + 0.4) { X.t1 = t + 0.4; X.fout = Math.min(X.fout, 0.4); }
@@ -906,7 +927,7 @@ function startBaseClip(name, t, ov = {}) {
   if (ov.dur) D.manualBaseUntil = t + ov.dur;
 }
 
-function talkScale() { return clamp(GESTURE_SCALE * (0.75 + 0.5 * D.eSm), 0.3, 0.75); }
+function talkScale() { return clamp(CFG.gestureScale * (0.75 + 0.5 * D.eSm), 0.3, 0.75); }
 
 /* يحسب وضعية العظام الملتقطة لهذا الإطار (أو null إن لم تتوفر الحركات) */
 const handSpd = { l: 0, r: 0 }, armDev = { l: 0, r: 0 }, _hp = { l: new Q(), r: new Q() };
@@ -993,7 +1014,7 @@ function composeSkeleton(st, mq, t) {
 /* ============================================================================
    الصوت: تحليل كامل (إن وُجد) أو متابعة مباشرة
    ============================================================================ */
-const A = { fps: 30, vol: null, cen: null, hi: null, sv: null, has: false, phrases: [], peaks: [], laughs: [], pi: 0, ki: 0, lo: 0.08, hi90: 0.35 };
+const A = { fps: 30, vol: null, cen: null, hi: null, f1: null, f2: null, lip: null, sv: null, has: false, phrases: [], peaks: [], laughs: [], pi: 0, ki: 0, lo: 0.08, hi90: 0.35 };
 let volSm = 0, volAvg = 0.2;
 const evq = [];
 const S = { on: false, above: 0, below: 0, cur: null, lastPk: -9, prevV: 0 };
@@ -1061,7 +1082,7 @@ function analyse() {
 
   /* اكتشاف الضحك: دفعات صوتية قصيرة متتابعة (ها ها ها) بينها وديان عميقة */
   const laughs = [];
-  if (LAUGH_AUTO) {
+  if (CFG.laughAuto) {
     const v3 = boxBlur(A.vol, 1), lp = [];
     for (let i = 1; i < v3.length - 1; i++) if (v3[i] > v3[i - 1] && v3[i] >= v3[i + 1] && v3[i] > 0.10) lp.push(i);
     let run = [];
@@ -1085,6 +1106,60 @@ function analyse() {
   console.log("Audio analysis: " + ph.length + " phrases, " + peaks.length + " emphasis peaks, " + laughs.length + " laughter segments");
 }
 
+/* ---------- مزامنة الشفاه: مسارات الفم تُحسب من الصوت كاملاً (تحليل صوتي) ----------
+   - الفك: يتبع علو الصوت وانفتاح الحرف (F1): a واسع، i وu أضيق، والحروف الاحتكاكية (س ش ف) شبه مغلقة.
+   - الشفتان: تنفرجان للحروف الأمامية (i) وتستديران للحروف الخلفية (u و o) (F2).
+   - إطباق الشفتين عند انقطاع الصوت المفاجئ (ب م) وعند الصمت.
+   - تنعيم وقت الفتح والإغلاق، مع تقديم الفم على الصوت بإطار واحد (الفم يسبق الصوت قليلاً). */
+function buildLipTracks() {
+  const n = A.vol.length, fps = A.fps;
+  const v3 = new Float32Array(n);
+  for (let i = 0; i < n; i++) v3[i] = 0.25 * A.vol[Math.max(0, i - 1)] + 0.5 * A.vol[i] + 0.25 * A.vol[Math.min(n - 1, i + 1)];
+  const Vref = Math.max(0.15, A.hi90);
+  const useF = A.f1 && A.f2 && A.f1.length === n && A.f2.length === n;
+  let f1lo = 350, f1hi = 700, f2lo = 1000, f2hi = 2200;
+  if (useF) {                                                    // معايرة على صوت المتحدث نفسه
+    const a1 = [], a2 = [];
+    for (let i = 0; i < n; i++) if (v3[i] > 0.12 && A.hi[i] < 0.30 && A.f1[i] > 0 && A.f2[i] > 0) { a1.push(A.f1[i]); a2.push(A.f2[i]); }
+    if (a1.length > 50) {
+      a1.sort((x, y) => x - y); a2.sort((x, y) => x - y);
+      const pc = (arr, q) => arr[Math.floor(arr.length * q)];
+      f1lo = pc(a1, 0.1); f1hi = Math.max(f1lo + 60, pc(a1, 0.9));
+      f2lo = pc(a2, 0.1); f2hi = Math.max(f2lo + 100, pc(a2, 0.9));
+    }
+  }
+  const T = { jaw: new Float32Array(n), fun: new Float32Array(n), puc: new Float32Array(n), str: new Float32Array(n),
+              low: new Float32Array(n), up: new Float32Array(n), cls: new Float32Array(n) };
+  let r1 = 0, r2 = 0, r3 = 0, closePulse = 0;
+  for (let i = 0; i < n; i++) {
+    const v = v3[i], vn = clamp(v / Vref, 0, 1);
+    if (v < 0.03) { closePulse *= 0.5; T.cls[i] = 0.10; r3 = r2; r2 = r1; r1 = 0; continue; }          // صمت: شفتان مغلقتان برفق
+    const frac = clamp((A.hi[i] - 0.25) / 0.45, 0, 1);
+    const o = useF ? clamp((A.f1[i] - f1lo) / (f1hi - f1lo), 0, 1) : 0.5;
+    const sp = useF ? clamp((A.f2[i] - f2lo) / (f2hi - f2lo), 0, 1) : clamp((A.cen[i] - 1100) / 1200, 0, 1);
+    const mx = Math.max(r1, r2, r3);
+    if (vn < 0.30 * mx && mx > 0.4) closePulse = 1; else closePulse *= 0.5;
+    r3 = r2; r2 = r1; r1 = vn;
+    const rnd = (1 - sp) * (1 - o) * (1 - frac), spr = sp * (1 - 0.5 * o);
+    let j = Math.pow(vn, 0.9) * (0.16 + 0.30 * o) * (1 - 0.75 * frac) * (1 - 0.6 * closePulse);
+    j = Math.min(j, 0.5);
+    T.jaw[i] = j;
+    T.fun[i] = vn * 0.40 * rnd; T.puc[i] = vn * 0.20 * rnd;
+    T.str[i] = vn * (0.28 * spr + 0.30 * frac);
+    T.low[i] = j * 0.45 * (0.4 + 0.6 * o); T.up[i] = j * 0.12 + 0.08 * frac * vn;
+    T.cls[i] = closePulse * 0.6;
+  }
+  for (const k in T) {                                           // تنعيم غير متماثل ثم تقديم إطار واحد
+    const a = T[k], out = new Float32Array(n);
+    let y = 0;
+    for (let i = 0; i < n; i++) { y += (a[i] - y) * (a[i] > y ? 0.75 : 0.5); out[i] = y; }
+    const lead = new Float32Array(n);
+    for (let i = 0; i < n; i++) lead[i] = out[Math.min(n - 1, i + 1)];
+    T[k] = lead;
+  }
+  A.lip = T;
+}
+
 /* render.js يرسل ميزات الصوت كاملة قبل الإطارات: vol (علو الصوت)، cen (مركز الطيف)، hi (نسبة الترددات العالية) */
 window.setAudioFeatures = (f) => {
   try {
@@ -1092,9 +1167,13 @@ window.setAudioFeatures = (f) => {
     A.vol = Float32Array.from(f.vol || []);
     A.cen = Float32Array.from(f.cen || []);
     A.hi = Float32Array.from(f.hi || []);
+    A.f1 = f.f1 ? Float32Array.from(f.f1) : null;
+    A.f2 = f.f2 ? Float32Array.from(f.f2) : null;
+    A.lip = null;
     if (!A.vol.length) { A.has = false; return; }
     A.sv = boxBlur(A.vol, 2);
     analyse();
+    try { buildLipTracks(); } catch (e) { console.warn("lip tracks failed: " + e.message); A.lip = null; }
     A.has = true;
   } catch (e) { console.warn("setAudioFeatures failed:", e.message); A.has = false; }
 };
@@ -1196,7 +1275,7 @@ function setMood(name, t, dur) {
   if (!m) return;
   D.mood = m; D.moodUntil = t + dur + 0.8;
   if (name === "laugh" || name === "chuckle") { D.laughManualUntil = t + dur * 0.9; D.laughManualAmp = name === "laugh" ? 1 : 0.5; D.laughT0 = t; }
-  if (m === "surprise" && mocapReady && AUTO_GESTURES && !manualTL && CL.surprised && t - D.lastSurprise > 6) {
+  if (m === "surprise" && mocapReady && CFG.autoGestures && !manualTL && CL.surprised && t - D.lastSurprise > 6) {
     D.lastSurprise = t;
     later(t + 0.1, () => startClip("surprised", t + 0.1, { intensity: 0.9 }));
   }
@@ -1227,7 +1306,7 @@ function glance(t, yaw, pitch, dur) {
   if (rng() < 0.6) later(t + 0.04, () => startMotion("blink", t + 0.04));
 }
 function glanceAway(t) {
-  if (rng() > GAZE_AWAY * 2.2) return;                       // غالباً يبقى النظر إلى الكاميرا
+  if (rng() > CFG.gazeAway * 2.2) return;                       // غالباً يبقى النظر إلى الكاميرا
   const side = rng() < 0.5 ? -1 : 1, up = rng() < 0.7;
   glance(t, side * (4 + rng() * 4), up ? -(3 + rng() * 2.5) : (3 + rng() * 2), 0.4 + rng() * 0.5);
 }
@@ -1269,9 +1348,9 @@ function headDeviation() {
   return { yaw: THREE.MathUtils.radToDeg(Math.atan2(_hv.x, _hv.z)), pitch: THREE.MathUtils.radToDeg(Math.asin(clamp(-_hv.y, -1, 1))) };
 }
 function applyGaze(face) {
-  if (!AUTO_GAZE) return;
+  if (!CFG.autoGaze) return;
   let gy = gz.y, gp = gz.p;
-  if (EYE_CONTACT) { const d = headDeviation(); gy -= d.yaw * 0.9; gp -= d.pitch * 0.9; }   // العينان تعوّضان حركة الرأس فتبقيان على الكاميرا
+  if (CFG.eyeContact) { const d = headDeviation(); gy -= d.yaw * 0.9; gp -= d.pitch * 0.9; }   // العينان تعوّضان حركة الرأس فتبقيان على الكاميرا
   const y = clamp(gy, -20, 20), p = clamp(gp, -16, 16);
   for (const [b, ax] of eyeAxes) {
     b.quaternion.copy(restQ.get(b));
@@ -1332,7 +1411,7 @@ function fireAccent(t) {
   const name = chooseAccent();
   if (name) {
     const meta = CLIPS[name] || {};
-    const sc = clamp(GESTURE_SCALE * (0.85 + 0.4 * D.eSm), 0.2, 0.95) * (meta.big ? 0.7 : 1);
+    const sc = clamp(CFG.gestureScale * (0.85 + 0.4 * D.eSm), 0.2, 0.95) * (meta.big ? 0.7 : 1);
     startClip(name, t, { scale: sc, speed: 0.95 + rng() * 0.2 });
     D.lastAccent = name; D.lastAccentT = t;
   }
@@ -1340,15 +1419,15 @@ function fireAccent(t) {
   D.accentAt = t + (8 + rng() * 6) * slow / (0.8 + 0.5 * D.eSm);
 }
 function playIntro(t) {
-  if (mocapReady && CL[INTRO_CLIP]) startClip(INTRO_CLIP, t, { speed: INTRO_SPEED, scale: 0.8 });
+  if (mocapReady && CL[CFG.introClip]) startClip(CFG.introClip, t, { speed: CFG.introSpeed, scale: 0.8 });
   else startMotion("greeting", t);
-  if (AUTO_EMOTIONS && !manualEmo) { smileBurst(t, 0.75, 3.0); D.emoCount++; D.lastEmo = "smile"; }
+  if (CFG.autoEmotions && !manualEmo) { smileBurst(t, 0.75, 3.0); D.emoCount++; D.lastEmo = "smile"; }
 }
 function playOutro(t) {
   D.farewell = true;
-  if (mocapReady && CL[OUTRO_CLIP]) startClip(OUTRO_CLIP, t, { speed: OUTRO_SPEED, scale: 0.8, dur: Math.max(1.5, OUTRO_LEN - 0.4) });
+  if (mocapReady && CL[CFG.outroClip]) startClip(CFG.outroClip, t, { speed: CFG.outroSpeed, scale: 0.8, dur: Math.max(1.5, CFG.outroLen - 0.4) });
   else startMotion("farewell", t);
-  if (AUTO_EMOTIONS && !manualEmo) smileBurst(t, 0.8, Math.max(1.5, OUTRO_LEN - 1.2));
+  if (CFG.autoEmotions && !manualEmo) smileBurst(t, 0.8, Math.max(1.5, CFG.outroLen - 1.2));
 }
 
 /* --- أحداث الصوت --- */
@@ -1357,34 +1436,34 @@ function onStart(ph, t) {
   if (mocapReady && t >= D.manualBaseUntil) startBase("talk", t);
   if (!D.introDone) {
     D.introDone = true;
-    if (AUTO_INTRO_OUTRO && !manualTL) playIntro(t);
-  } else if (AUTO_EMOTIONS && !manualEmo && t >= D.nextEmo) {
+    if (CFG.autoIntroOutro && !manualTL) playIntro(t);
+  } else if (CFG.autoEmotions && !manualEmo && t >= D.nextEmo) {
     autoEmotion(t, phLevel(ph), Math.min(5, 1.6 + (ph.e - ph.s) * 0.8));
     D.nextEmo = t + 3 + rng() * 3;
   }
-  if (AUTO_GAZE && ph.e - ph.s > 1.8 && rng() < 0.4) glanceAway(t);
+  if (CFG.autoGaze && ph.e - ph.s > 1.8 && rng() < 0.4) glanceAway(t);
   if (rng() < 0.4) blinkNow(t);
   D.accentAt = Math.min(D.accentAt, t + 2 + rng() * 2.5);
 }
 function onEnd(ph, t) {
   D.speaking = false; D.silentSince = t;
   const len = ph.e - ph.s;
-  if (AUTO_HEAD && rng() < 0.35) startMotion("nodYes", t, { intensity: 0.4 });
+  if (CFG.autoHead && rng() < 0.35) startMotion("nodYes", t, { intensity: 0.4 });
   if (ph.trend > 1.18 && len > 1.0) {
     startMotion("eyebrowRaise", t, { intensity: 0.6 });
     startMotion(rng() < 0.5 ? "headTiltLeft" : "headTiltRight", t, { intensity: 0.45 });
   }
-  if (AUTO_GAZE && ph.gap > 1.2 && rng() < 0.4) later(t + 0.2, () => glanceAway(t + 0.2));
+  if (CFG.autoGaze && ph.gap > 1.2 && rng() < 0.4) later(t + 0.2, () => glanceAway(t + 0.2));
   if (rng() < 0.5) blinkNow(t);
 }
 function onPeak(pk, t) {
   if (!D.speaking) return;
-  if (AUTO_HEAD && t - D.lastNod > 1.6 && rng() < 0.32) {
+  if (CFG.autoHead && t - D.lastNod > 1.6 && rng() < 0.32) {
     D.lastNod = t;
     startMotion("nodYes", t, { intensity: 0.3 + 0.25 * clamp(pk.str, 0, 1.5) });
   }
   D.browT = t; D.browAmp = 0.25 + 0.3 * clamp(pk.str, 0, 1);
-  if (mocapReady && BEAT_GESTURES && t - lastBeatT > 0.7 && rng() < 0.75) { lastBeatT = t; addBeat(t, pk.str); if (rng() < 0.3) addBeat(t + 0.06, pk.str * 0.7); }
+  if (mocapReady && CFG.beatGestures && t - lastBeatT > 0.7 && rng() < 0.75) { lastBeatT = t; addBeat(t, pk.str); if (rng() < 0.3) addBeat(t + 0.06, pk.str * 0.7); }
   if (D.accentDue) fireAccent(t);
 }
 
@@ -1403,13 +1482,13 @@ function directorStep(t, dt) {
 
   if (mocapReady) {
     baseMaintain(t);
-    if (AUTO_GESTURES && !manualTL && !D.farewell && D.speaking) {
+    if (CFG.autoGestures && !manualTL && !D.farewell && D.speaking) {
       if (!D.accentDue && t >= D.accentAt) { D.accentDue = true; D.dueSince = t; }
       if (D.accentDue && t - D.dueSince > 2.5) fireAccent(t);
     }
   }
   if (t >= D.blinkAt) blinkNow(t);
-  if (AUTO_GAZE && t >= D.glanceAt) {
+  if (CFG.autoGaze && t >= D.glanceAt) {
     if (D.speaking || t - D.silentSince > 0.8) glanceAway(t);
     D.glanceAt = t + 12 + rng() * 12;
   }
@@ -1425,7 +1504,7 @@ function directorStep(t, dt) {
   breathStep(t, dt);
   smileStep(t, dt);
 
-  if (AUTO_INTRO_OUTRO && !manualTL && !D.farewell && totalDuration && totalDuration - t < OUTRO_LEN && t > 4) playOutro(t);
+  if (CFG.autoIntroOutro && !manualTL && !D.farewell && totalDuration && totalDuration - t < CFG.outroLen && t > 4) playOutro(t);
 }
 
 /* ---------- التنفّس: شهيق سريع قبل الجملة وزفير تدريجي أثناءها ---------- */
@@ -1497,13 +1576,13 @@ function addMicro(st, t) {
   st.add = {};
   const ad = (k, v) => { st.add[k] = (st.add[k] || 0) + v; };
   const lw = D.laughW, bn = lw > 0.01 ? laughBounce(t) : 0;
-  const bl = br.level * BREATH_AMOUNT;
-  add("torso.pitch", TORSO_LEAN - 2.0 * bl); add("lSh.up", 2.6 * bl); add("rSh.up", 2.6 * bl); add("head.pitch", HEAD_PITCH_DOWN + 0.7 * bl);
+  const bl = br.level * CFG.breathAmount;
+  add("torso.pitch", CFG.torsoLean - 2.0 * bl); add("lSh.up", 2.6 * bl); add("rSh.up", 2.6 * bl); add("head.pitch", CFG.headPitchDown + 0.7 * bl);
   const amp = 0.35 + 0.7 * D.eSm;
   add("head.yaw", amp * 0.9 * nz(t, 1)); add("head.pitch", amp * 0.6 * nz(t, 2.7)); add("head.roll", amp * 0.5 * nz(t, 5.1));
   const u = clamp((t - D.shift.t0) / 2.4, 0, 1), env = Math.pow(Math.sin(Math.PI * u), 2);
   if (u < 1) { add("torso.roll", D.shift.roll * env); add("torso.yaw", D.shift.yaw * env); add("head.roll", -D.shift.roll * env * 0.5); }
-  if (AUTO_GAZE) { add("head.yaw", gz.hy * 0.25); add("head.pitch", gz.hp * 0.15); }
+  if (CFG.autoGaze) { add("head.yaw", gz.hy * 0.25); add("head.pitch", gz.hp * 0.15); }
 
   /* ضحك: الرأس يميل للخلف قليلاً والكتفان والجذع يرتدّان مع إيقاع الضحك */
   if (lw > 0.01) {
@@ -1512,7 +1591,7 @@ function addMicro(st, t) {
   }
 
   /* اليدان والساعدان والكتفان */
-  const speak = D.speakEnv * (0.6 + 0.4 * D.eSm) * HAND_LIFT;
+  const speak = D.speakEnv * (0.6 + 0.4 * D.eSm) * CFG.handLift;
   const vivid = 0.5 + D.eSm;
   for (const s of ["l", "r"]) {
     const dom = s === "r" ? 1 : 0.75, sd = s === "l" ? 1 : 2;
@@ -1520,10 +1599,10 @@ function addMicro(st, t) {
     ad(`${s}Hand.fwd`, 1.4 * vivid * nz(t * 1.1, 4 * sd)); ad(`${s}Hand.side`, 1.3 * vivid * nz(t * 0.9, 7 * sd));
     ad(`${s}Fore.twist`, 1.0 * vivid * nz(t * 0.8, 12 * sd));
     add(`${s}Sh.up`, clamp(0.10 * armDev[s], 0, 4.5));
-    if (FINGER_LIFE > 0) {
+    if (CFG.fingerLife > 0) {
       const follow = clamp(handSpd[s] * 0.012, 0, 4);
       [["Idx", 0.3], ["Mid", 1.1], ["Rng", 2.0], ["Pnk", 3.1]].forEach(([g, ph], i) =>
-        ad(`${s}${g}.curl`, FINGER_LIFE * (1.5 * nz(t * 0.9 + ph, sd) + follow * (0.7 + 0.1 * i))));
+        ad(`${s}${g}.curl`, CFG.fingerLife * (1.5 * nz(t * 0.9 + ph, sd) + follow * (0.7 + 0.1 * i))));
     }
   }
   for (const b of beats) {
@@ -1540,7 +1619,7 @@ function addMicro(st, t) {
   fadd("browDownLeft", Math.max(0, 0.025 * nz(t, 8))); fadd("browDownRight", Math.max(0, -0.025 * nz(t, 8)));
   const bf = Math.exp(-(t - D.browT) * 5) * D.browAmp;
   if (bf > 0.01) { fadd("browOuterUpLeft", bf * 0.5); fadd("browOuterUpRight", bf * 0.5); fadd("browInnerUp", bf * 0.35); }
-  const s0 = sm.lvl * SMILE_AMOUNT, sdl = sm.lvlD * SMILE_AMOUNT, open = 1 - 0.4 * clamp(lip.jaw / 0.4, 0, 1), a = 0.12 * nz(t, 11);
+  const s0 = sm.lvl * CFG.smileAmount, sdl = sm.lvlD * CFG.smileAmount, open = 1 - 0.4 * clamp(lip.jaw / 0.4, 0, 1), a = 0.12 * nz(t, 11);
   fadd("mouthSmileLeft", 0.62 * s0 * (1 + a) * open); fadd("mouthSmileRight", 0.62 * s0 * (1 - a) * open);
   fadd("cheekSquintLeft", 0.42 * sdl); fadd("cheekSquintRight", 0.40 * sdl);
   fadd("eyeSquintLeft", 0.20 * sdl); fadd("eyeSquintRight", 0.19 * sdl);
@@ -1563,25 +1642,30 @@ function addMicro(st, t) {
    الوجه: مزامنة الشفاه + التعابير
    ============================================================================ */
 const lip = { jaw: 0, fun: 0, puc: 0, str: 0, low: 0, up: 0, cls: 0, vSlow: 0, closePulse: 0 };
+const LIP_BASE = 0.85;                                           // قيمة lipGain التي صُمّمت عليها المسارات
 function updateFace(faceMap, lipGain, t) {
-  const Vref = A.has ? Math.max(0.15, A.hi90) : 0.35;
-  const v = lipIn.v, c = lipIn.c, h = lipIn.h;
-  const vn = clamp(v / Vref, 0, 1);
-  lip.vSlow += (vn - lip.vSlow) * 0.25;
-  if (vn < 0.40 * lip.vSlow && lip.vSlow > 0.35) lip.closePulse = 1; else lip.closePulse *= 0.55;   // إطباق الشفتين بين المقاطع (ب م)
-  const round = c > 0 ? clamp((1250 - c) / 650, 0, 1) : 0;          // أصوات غليظة: و، أو
-  const wide = c > 0 ? clamp((c - 2100) / 1100, 0, 1) : 0;          // أصوات حادة: ي، س، ش
-  const openW = 1 - Math.max(round, wide);
-  const jawT = clamp(Math.pow(vn, 0.9) * 0.40 * LIP_GAIN, 0, 0.5) * lipGain * (1 - 0.3 * round) * (1 - 0.45 * wide) * (1 - 0.6 * lip.closePulse);
-  const funT = round * vn * 0.40 * lipGain, pucT = round * vn * 0.20;
-  const strT = wide * vn * 0.30 + (h > 0.4 ? 0.08 * vn : 0);
-  const lowT = jawT * 0.40 * openW, upT = jawT * 0.12 * (0.4 + 0.6 * openW);
-  const sm2 = (cur, target, up = 0.6, down = 0.4) => cur + (target - cur) * (target > cur ? up : down);
-  lip.jaw = sm2(lip.jaw, jawT, 0.8, 0.5);
-  lip.fun = sm2(lip.fun, funT); lip.puc = sm2(lip.puc, pucT); lip.str = sm2(lip.str, strT);
-  lip.low = sm2(lip.low, lowT, 0.8, 0.5); lip.up = sm2(lip.up, upT);
-  lip.cls = sm2(lip.cls, lip.closePulse * 0.6, 0.8, 0.5);
-  const jl = 0.03 * vn * nz(t * 2, 21);
+  const g = (CFG.lipGain / LIP_BASE) * lipGain;
+  const v = lipIn.v;
+  if (A.has && A.lip) {
+    /* المسار الدقيق: قيم محسوبة مسبقاً من الصوت كاملاً */
+    const L = A.lip;
+    lip.jaw = atArr(L.jaw, t) * g; lip.fun = atArr(L.fun, t) * g; lip.puc = atArr(L.puc, t) * g;
+    lip.str = atArr(L.str, t) * g; lip.low = atArr(L.low, t) * g; lip.up = atArr(L.up, t) * g; lip.cls = atArr(L.cls, t);
+  } else {
+    /* احتياطي بلا تحليل كامل: علو الصوت فقط */
+    const Vref = A.has ? Math.max(0.15, A.hi90) : 0.35, c = lipIn.c, h = lipIn.h;
+    const vn = clamp(v / Vref, 0, 1);
+    lip.vSlow += (vn - lip.vSlow) * 0.25;
+    if (vn < 0.40 * lip.vSlow && lip.vSlow > 0.35) lip.closePulse = 1; else lip.closePulse *= 0.55;
+    const round = c > 0 ? clamp((1250 - c) / 650, 0, 1) : 0, wide = c > 0 ? clamp((c - 2100) / 1100, 0, 1) : 0, openW = 1 - Math.max(round, wide);
+    const jawT = clamp(Math.pow(vn, 0.9) * 0.40 * g, 0, 0.5) * (1 - 0.3 * round) * (1 - 0.45 * wide) * (1 - 0.6 * lip.closePulse);
+    const sm2 = (cur, target, up = 0.6, down = 0.4) => cur + (target - cur) * (target > cur ? up : down);
+    lip.jaw = sm2(lip.jaw, jawT, 0.7, 0.45); lip.fun = sm2(lip.fun, round * vn * 0.40 * g); lip.puc = sm2(lip.puc, round * vn * 0.20 * g);
+    lip.str = sm2(lip.str, wide * vn * 0.30 + (h > 0.4 ? 0.08 * vn : 0)); lip.low = sm2(lip.low, jawT * 0.40 * openW, 0.7, 0.45);
+    lip.up = sm2(lip.up, jawT * 0.12 * (0.4 + 0.6 * openW)); lip.cls = sm2(lip.cls, v < 0.03 ? 0.10 : lip.closePulse * 0.6, 0.7, 0.5);
+  }
+  const vn2 = clamp(v / (A.has ? Math.max(0.15, A.hi90) : 0.35), 0, 1);
+  const jl = 0.03 * vn2 * nz(t * 2, 21);
   const out = {
     jawOpen: lip.jaw,
     jawLeft: Math.max(0, jl), jawRight: Math.max(0, -jl),
@@ -1591,13 +1675,13 @@ function updateFace(faceMap, lipGain, t) {
     mouthUpperUpLeft: lip.up, mouthUpperUpRight: lip.up,
     mouthClose: lip.cls, mouthPressLeft: lip.cls * 0.5, mouthPressRight: lip.cls * 0.5,
     mouthSmileLeft: 0.02 + lip.str * 0.30, mouthSmileRight: 0.02 + lip.str * 0.30,
-    browInnerUp: vn * 0.15,
+    browInnerUp: vn2 * 0.15,
     browOuterUpLeft: 0.10, browOuterUpRight: 0.10
   };
   for (const n in faceMap) out[n] = n === "jawOpen" ? Math.max(out[n] || 0, faceMap[n]) : clamp((out[n] || 0) + faceMap[n], 0, 1);
   for (const n in out) touchedMorphs.add(n);
   for (const n of touchedMorphs) setMorph(n, out[n] || 0);
-  if (JAW_TEETH && teethLower && teethBase && teethDown)
+  if (CFG.jawTeeth && teethLower && teethBase && teethDown)
     teethLower.position.copy(teethBase).addScaledVector(teethDown, clamp(out.jawOpen || 0, 0, 1) * 0.022 * modelHeight);
 }
 
@@ -1730,7 +1814,7 @@ function armPoints(s) {
   };
 }
 function resolveArmCollisions(tolMul = 1) {
-  if (!ARM_COLLISION || !TOR.a.length || !restSpineM) return;
+  if ( !TOR.a.length || !restSpineM) return;
   const spine = boneMap.get("spine2"), headB = boneMap.get("head");
   if (!spine || !headB) return;
   const k = TOR.k, tol = 0.010 * k * tolMul;
@@ -1834,7 +1918,7 @@ function placeAvatar(feetY) {
 let camState = { visibleH: 1, dist: 1, shift: 0 };
 const metrics = { crownOff: 0.12, eyeOff: 0.08, crown: null, eye: null };
 
-/* الكاميرا تنظر أفقياً بلا ميلان، وأي رفع أو خفض (CAMERA_HEIGHT_OFFSET) يُعوَّض بإزاحة العدسة فيبقى التأطير ثابتاً دون تشوّه */
+/* الكاميرا تنظر أفقياً بلا ميلان، وأي رفع أو خفض (CFG.cameraHeightOffset) يُعوَّض بإزاحة العدسة فيبقى التأطير ثابتاً دون تشوّه */
 function applyView() {
   const { visibleH, dist, shift } = camState;
   const aw = innerWidth / innerHeight, h = 1000, W = h * aw, dy = (shift / visibleH) * h;
@@ -1897,18 +1981,18 @@ function calculateCamera() {
   const Hh = box.max.y - box.min.y;
   const crown = metrics.crown ?? box.max.y;
   const eye = metrics.eye ?? crown - 0.09 * Hh;
-  const bottomY = box.min.y + FRAMING.bottom * Hh;
-  const visibleH = (crown - bottomY) / (1 - FRAMING.headroom);
-  const topEdge = crown + FRAMING.headroom * visibleH;
+  const bottomY = box.min.y + CFG.bottom * Hh;
+  const visibleH = (crown - bottomY) / (1 - CFG.headroom);
+  const topEdge = crown + CFG.headroom * visibleH;
   const centerY = (topEdge + bottomY) / 2;
   const dist = (visibleH / 2) / Math.tan(THREE.MathUtils.degToRad(BASE_FOV / 2));
-  const camY = CAMERA_EYE_LEVEL ? eye - CAMERA_BELOW_EYES : centerY + CAMERA_HEIGHT_OFFSET;
+  const camY = CFG.cameraEyeLevel ? eye - CFG.cameraBelowEyes : centerY + CFG.cameraHeightOffset;
   camState = { visibleH, dist, shift: camY - centerY };
   camera.position.set(avatarPos.x - wallDir.x * dist, camY, avatarPos.z - wallDir.z * dist);
   camera.lookAt(camera.position.x + wallDir.x, camY, camera.position.z + wallDir.z);
   applyView();
   camera.updateMatrixWorld(true);
-  console.log("Camera: eye " + eye.toFixed(2) + " m, crown " + crown.toFixed(2) + " m, camera y " + camY.toFixed(2) + " m, frame height " + visibleH.toFixed(2) + " m, headroom " + (FRAMING.headroom * 100).toFixed(0) + "%");
+  console.log("Camera: eye " + eye.toFixed(2) + " m, crown " + crown.toFixed(2) + " m, camera y " + camY.toFixed(2) + " m, frame height " + visibleH.toFixed(2) + " m, headroom " + (CFG.headroom * 100).toFixed(0) + "%");
   return { headTop: crown, bottomY, H: Hh };
 }
 function addAvatarLights(info) {
@@ -1931,18 +2015,26 @@ function addAvatarLights(info) {
 /* ============================================================================
    الدالة التي يستدعيها render.js لكل إطار
    ============================================================================ */
+const _warned = new Set();
+function guard(name, fn) {
+  try { return fn(); } catch (e) {
+    if (!_warned.has(name)) { _warned.add(name); console.warn("ERROR in " + name + ": " + (e && e.message ? e.message : e)); }
+    return undefined;
+  }
+}
+
 window.renderFrame = function (timeSec = 0, deltaSec = 1 / 30, volume = 0) {
   if (modelReady) {
-    audioStep(timeSec, deltaSec, volume);
-    runScheduler(timeSec, deltaSec, volume);
-    directorStep(timeSec, deltaSec);
-    const drive = mocapStep(timeSec, deltaSec);
-    const st = evaluate(timeSec);
-    addMicro(st, timeSec);
-    composeSkeleton(st, drive, timeSec);
-    applyGaze(st.face);
-    try { resolveArmCollisions(drive ? 1.8 : 1); } catch (e) { console.warn("collision:", e.message); }
-    updateFace(st.face, st.lipGain, timeSec);
+    guard("audio", () => audioStep(timeSec, deltaSec, volume));
+    guard("scheduler", () => runScheduler(timeSec, deltaSec, volume));
+    guard("director", () => directorStep(timeSec, deltaSec));
+    const drive = guard("mocap", () => mocapStep(timeSec, deltaSec)) || null;
+    const st = guard("evaluate", () => evaluate(timeSec)) || { pose: {}, face: {}, lipGain: 1, busy: {} };
+    guard("micro", () => addMicro(st, timeSec));
+    guard("compose", () => composeSkeleton(st, drive, timeSec));
+    guard("gaze", () => applyGaze(st.face));
+    if (CFG.armCollision) guard("collision", () => resolveArmCollisions(drive ? 1.8 : 1));
+    guard("face", () => updateFace(st.face, st.lipGain, timeSec));
     if (pen) pen.visible = penVisible;
   }
   renderer.render(scene, camera);
