@@ -1,0 +1,7 @@
+{
+  "lipGain": 0.85,
+  "gestureScale": 0.55,
+  "gazeAway": 0.35,
+  "headPitchDown": 2.0,
+  "smileAmount": 0.9
+}
