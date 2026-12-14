@@ -70,12 +70,13 @@ const DEFAULTS = {
   /* الإضاءة الأمامية والتأطير من السرة */
   frontLight: 0.6,           // ضوء أمامي ناعم فوق الكاميرا (0 = بدون، 1 = قوي)
   frameFromNavel: true,      // الإطار من السرة إلى الأعلى (بدل النسبة bottom)
-  navelMargin: 0.07,         // متر: يمتد الإطار تحت السرة بهذا القدر
+  navelMargin: 0.10,         // متر: يمتد الإطار تحت السرة بهذا القدر
   /* الطاولة واليدان */
   tableEnabled: true,        // طاولة سوداء مطفية أمام الشخصية
-  tableColor: "#0c0c0f",     // لون الطاولة
+  tableColor: "#17181c",     // لون الطاولة (أسود مائل للفحمي حتى يظهر على الخلفية الداكنة)
+  tableBand: 0.16,           // نسبة ارتفاع الإطار التي يغطيها سطح الطاولة في أسفله (0 = استعمل tableDrop)
   tableDepth: 0.75, tableWidth: 1.7,   // أبعاد الطاولة (متر)
-  tableDrop: 0.265,          // ارتفاع سطح الطاولة تحت الكتف (متر)
+  tableDrop: 0.265,          // ارتفاع سطح الطاولة تحت الكتف (متر) إذا كان tableBand = 0
   tableGap: 0.10,            // المسافة بين الجسم وحافة الطاولة (متر)
   handsOnTable: true,        // اليدان تستقران على الطاولة عند الصمت وتتحركان فوقها عند الكلام
   keepHandsVisible: true,    // اليدان ظاهرتان في الإطار دائماً
@@ -1885,7 +1886,7 @@ function resolveArmCollisions(tolMul = 1) {
    الطاولة (سوداء مطفية حديثة) + استقرار اليدين عليها + بقاء اليدين ظاهرتين دائماً
    ============================================================================ */
 const kS = () => modelHeight / 1.78;                        // مقياس أبعاد الشخصية مقارنةً بالمرجع (1.78 م)
-let tableState = null;
+let tableState = null, tableMat = null;
 const tableBlobs = [];
 const gestW = { l: 0, r: 0 };                               // قوة إيماءة الملتقطة على كل ذراع
 const IKS = { l: { corr: new V3(), rw: 0, ow: 0 }, r: { corr: new V3(), rw: 0, ow: 0 } };
@@ -1931,14 +1932,20 @@ function buildTable() {
   model.updateMatrixWorld(true);
   const arm = boneMap.get("leftarm");
   const shoulderY = arm ? arm.getWorldPosition(new V3()).y : 1.43 * k;
-  const top0 = shoulderY - CFG.tableDrop * k;
+  let top0 = shoulderY - (CFG.tableBand > 0 ? 0.2 : CFG.tableDrop) * k;
   const tz = torsoAt(top0 - avatarRoot.position.y);                 // TOR قيس قبل تحريك الشخصية إلى الأرض
   const front = tz ? tz.cz + tz.b : 0.13 * k;
   const zNear = front + CFG.tableGap * k, depth = CFG.tableDepth * k, width = CFG.tableWidth * k, th = 0.045 * k, bev = 0.004 * k;
+  if (CFG.tableBand > 0 && camState.half) {
+    /* ارتفاع السطح بحيث تظهر حافته القريبة من الشخصية عند نسبة معيّنة من أسفل الإطار (يملأ شريطاً مرئياً) */
+    const sl = camState.s0 + (-1 + 2 * clamp(CFG.tableBand, 0.03, 0.4)) * camState.half;
+    top0 = clamp(camState.camY + sl * (camState.dist - zNear), shoulderY - 0.34 * k, shoulderY - 0.12 * k);
+  }
   const geo = new THREE.ExtrudeGeometry(roundedRectShape(width, depth, 0.03 * k),
     { depth: th, bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelSegments: 2, curveSegments: 8 });
   geo.rotateX(-Math.PI / 2);
-  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(CFG.tableColor), roughness: 0.5, metalness: 0.12 });
+  const mat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(CFG.tableColor), roughness: 0.42, metalness: 0.18, clearcoat: 0.25, clearcoatRoughness: 0.5 });
+  tableMat = mat;
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(0, top0 - th, zNear);
   scene.add(mesh);
@@ -1951,9 +1958,23 @@ function buildTable() {
     m.visible = false; m.renderOrder = 2;
     scene.add(m); tableBlobs.push(m);
   }
+  const bandNow = ndcOf({ x: 0, y: tableState.top, z: zNear }).y;
+  console.log("Table visible band: " + (clamp((bandNow + 1) / 2, 0, 1) * 100).toFixed(0) + "% of frame height");
   console.log("Table: top " + tableState.top.toFixed(2) + " m, near edge z " + zNear.toFixed(2) + " m, far edge z " + tableState.zFar.toFixed(2) + " m");
 }
 
+/* انعكاسات استوديو ناعمة على السطح: تجعل الطاولة السوداء المطفية مقروءة بدل أن تذوب في الخلفية */
+async function addTableEnvironment() {
+  if (!tableMat) return;
+  try {
+    const mod = await import("three/addons/environments/RoomEnvironment.js");
+    const pm = new THREE.PMREMGenerator(renderer);
+    const env = pm.fromScene(new mod.RoomEnvironment(), 0.04).texture;
+    tableMat.envMap = env; tableMat.envMapIntensity = 0.55; tableMat.needsUpdate = true;
+    pm.dispose();
+    console.log("Table reflections: on");
+  } catch (e) { console.warn("Table reflections unavailable (" + (e && e.message ? e.message : e) + "); using plain material"); }
+}
 function placeBlob(m, p, dx, dz, len, wid, h) {
   const k = kS();
   const inside = Math.abs(p.x) < tableState.halfW && p.z > tableState.zNear - 0.03 * k && p.z < tableState.zFar;
@@ -2327,6 +2348,7 @@ async function init() {
   measurePosedHead();
   const info = calculateCamera();
   try { buildTable(); } catch (e) { console.warn("table: " + e.message); tableState = null; }
+  await addTableEnvironment();
   addAvatarLights(info);
 
   modelReady = true;
