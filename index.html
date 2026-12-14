@@ -67,6 +67,20 @@ const DEFAULTS = {
   torsoLean: 2.0,            // درجات: ميل خفيف للأمام
   eyeContact: true,          // العينان تبقيان على الكاميرا حتى لو تحرك الرأس
   gazeAway: 0.35,            // تكرار النظر بعيداً (0 = أبداً، 1 = كثيراً)
+  /* الإضاءة الأمامية والتأطير من السرة */
+  frontLight: 0.6,           // ضوء أمامي ناعم فوق الكاميرا (0 = بدون، 1 = قوي)
+  frameFromNavel: true,      // الإطار من السرة إلى الأعلى (بدل النسبة bottom)
+  navelMargin: 0.07,         // متر: يمتد الإطار تحت السرة بهذا القدر
+  /* الطاولة واليدان */
+  tableEnabled: true,        // طاولة سوداء مطفية أمام الشخصية
+  tableColor: "#0c0c0f",     // لون الطاولة
+  tableDepth: 0.75, tableWidth: 1.7,   // أبعاد الطاولة (متر)
+  tableDrop: 0.265,          // ارتفاع سطح الطاولة تحت الكتف (متر)
+  tableGap: 0.10,            // المسافة بين الجسم وحافة الطاولة (متر)
+  handsOnTable: true,        // اليدان تستقران على الطاولة عند الصمت وتتحركان فوقها عند الكلام
+  keepHandsVisible: true,    // اليدان ظاهرتان في الإطار دائماً
+  restWeightSilent: 0.9,     // مقدار استقرار اليدين على الطاولة عند الصمت (0..1)
+  restWeightSpeaking: 0.35,  // ... وعند الكلام
   /* أخرى */
   armCollision: true,        // يمنع دخول الذراعين في الجسم والرأس
   jawTeeth: true             // تحريك الأسنان السفلية مع الفك
@@ -965,10 +979,13 @@ function mocapStep(t, dt = 1 / 30) {
     }
     if (accW < 0.999) out.copy(_qb.copy(ref).slerp(out, accW));
   }
+  gestW.l = 0; gestW.r = 0;
   for (const L of layers) {
     if (L.role !== "accent") continue;
     const w = layerW(L, t);
     if (w < 1e-3) continue;
+    if (L.mask.has("leftarm")) gestW.l = Math.max(gestW.l, w);
+    if (L.mask.has("rightarm")) gestW.r = Math.max(gestW.r, w);
     for (const key of L.mask) {
       const out = MQ.get(key);
       if (!out || !layerPose(L, key, localT(L, t), false, _qf)) continue;
@@ -1865,6 +1882,233 @@ function resolveArmCollisions(tolMul = 1) {
 }
 
 /* ============================================================================
+   الطاولة (سوداء مطفية حديثة) + استقرار اليدين عليها + بقاء اليدين ظاهرتين دائماً
+   ============================================================================ */
+const kS = () => modelHeight / 1.78;                        // مقياس أبعاد الشخصية مقارنةً بالمرجع (1.78 م)
+let tableState = null;
+const tableBlobs = [];
+const gestW = { l: 0, r: 0 };                               // قوة إيماءة الملتقطة على كل ذراع
+const IKS = { l: { corr: new V3(), rw: 0, ow: 0 }, r: { corr: new V3(), rw: 0, ow: 0 } };
+const _ik = { Ps: new V3(), Pe: new V3(), Pw: new V3(), Pt: new V3() };
+const FLATPOSE = {};
+for (const sd of ["l", "r"]) for (const f in BASE_SHAPE) FLATPOSE[`${sd}${f}.shape`] = 0.12;
+
+/* إحداثيات نقطة داخل نافذة الكاميرا (من -1 إلى 1) */
+function ndcOf(p) {
+  const cs = camState, dz = cs.dist - p.z;
+  if (!cs.half || dz < 0.05) return { x: 9, y: 9 };
+  return { x: (p.x / dz) / (cs.half * cs.aspect), y: ((p.y - cs.camY) / dz - cs.s0) / cs.half };
+}
+/* أخفض ارتفاع لنقطة خلف حافة الطاولة (z أصغر من حافتها) حتى لا تحجبها الطاولة عن الكاميرا */
+function minYUnoccluded(z, m) {
+  if (!tableState || z >= tableState.zNear) return -99;
+  const r = (tableState.zNear - z) / Math.max(camState.dist - z, 0.05);
+  return (tableState.top + m - camState.camY * r) / (1 - r);
+}
+const minYVisible = (z, margin = 0.88) => camState.camY + (camState.s0 - margin * camState.half) * (camState.dist - z);
+const maxZVisible = (y, margin = 0.88) => { const sl = camState.s0 - margin * camState.half; return sl < 0 ? camState.dist - (camState.camY - y) / (-sl) : 99; };
+
+function roundedRectShape(w, d, r) {
+  const sh = new THREE.Shape(), x0 = -w / 2, x1 = w / 2, y0 = -d, y1 = 0;
+  sh.moveTo(x0 + r, y0); sh.lineTo(x1 - r, y0); sh.quadraticCurveTo(x1, y0, x1, y0 + r);
+  sh.lineTo(x1, y1 - r); sh.quadraticCurveTo(x1, y1, x1 - r, y1);
+  sh.lineTo(x0 + r, y1); sh.quadraticCurveTo(x0, y1, x0, y1 - r);
+  sh.lineTo(x0, y0 + r); sh.quadraticCurveTo(x0, y0, x0 + r, y0);
+  return sh;
+}
+function makeBlobTexture() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const x = c.getContext("2d"), g = x.createRadialGradient(64, 64, 4, 64, 64, 64);
+  g.addColorStop(0, "rgba(0,0,0,0.85)"); g.addColorStop(0.5, "rgba(0,0,0,0.35)"); g.addColorStop(1, "rgba(0,0,0,0)");
+  x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
+function buildTable() {
+  if (!CFG.tableEnabled) return;
+  const k = kS();
+  model.updateMatrixWorld(true);
+  const arm = boneMap.get("leftarm");
+  const shoulderY = arm ? arm.getWorldPosition(new V3()).y : 1.43 * k;
+  const top0 = shoulderY - CFG.tableDrop * k;
+  const tz = torsoAt(top0 - avatarRoot.position.y);                 // TOR قيس قبل تحريك الشخصية إلى الأرض
+  const front = tz ? tz.cz + tz.b : 0.13 * k;
+  const zNear = front + CFG.tableGap * k, depth = CFG.tableDepth * k, width = CFG.tableWidth * k, th = 0.045 * k, bev = 0.004 * k;
+  const geo = new THREE.ExtrudeGeometry(roundedRectShape(width, depth, 0.03 * k),
+    { depth: th, bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelSegments: 2, curveSegments: 8 });
+  geo.rotateX(-Math.PI / 2);
+  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(CFG.tableColor), roughness: 0.5, metalness: 0.12 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(0, top0 - th, zNear);
+  scene.add(mesh);
+  tableState = { top: top0 + bev, zNear, zFar: zNear + depth, halfW: width / 2 };
+  /* ظلال التلامس تحت الساعدين واليدين: ما يجعل اليد "جالسة" على السطح */
+  const tex = makeBlobTexture();
+  for (let i = 0; i < 4; i++) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    m.visible = false; m.renderOrder = 2;
+    scene.add(m); tableBlobs.push(m);
+  }
+  console.log("Table: top " + tableState.top.toFixed(2) + " m, near edge z " + zNear.toFixed(2) + " m, far edge z " + tableState.zFar.toFixed(2) + " m");
+}
+
+function placeBlob(m, p, dx, dz, len, wid, h) {
+  const k = kS();
+  const inside = Math.abs(p.x) < tableState.halfW && p.z > tableState.zNear - 0.03 * k && p.z < tableState.zFar;
+  const op = inside ? clamp(1 - h / (0.14 * k), 0, 1) * 0.6 : 0;
+  m.material.opacity = op; m.visible = op > 0.01;
+  if (!m.visible) return;
+  const grow = 1 + clamp(h / (0.10 * k), 0, 1.5) * 0.8;
+  m.position.set(p.x, tableState.top + 0.0015 * k, p.z);
+  m.scale.set(len * grow, wid * grow, 1);
+  m.rotation.set(-Math.PI / 2, 0, Math.atan2(-dz, dx));
+}
+function updateTableShadows() {
+  if (!tableState || tableBlobs.length < 4) return;
+  const k = kS();
+  [["left", 0], ["right", 2]].forEach(([side, i]) => {
+    const fore = boneMap.get(side + "forearm"), hand = boneMap.get(side + "hand"), tipB = boneMap.get(side + "handmiddle4") || boneMap.get(side + "handmiddle3");
+    if (!fore || !hand || !tipB) return;
+    const pe = fore.getWorldPosition(new V3()), pw = hand.getWorldPosition(new V3()), pt = tipB.getWorldPosition(new V3());
+    const fm = pe.clone().lerp(pw, 0.5), fl = Math.max(0.12 * k, Math.hypot(pw.x - pe.x, pw.z - pe.z) * 1.1);
+    placeBlob(tableBlobs[i], fm, pw.x - pe.x, pw.z - pe.z, fl, 0.10 * k, fm.y - tableState.top);
+    const hm = pw.clone().lerp(pt, 0.5), hl = Math.max(0.14 * k, Math.hypot(pt.x - pw.x, pt.z - pw.z) * 1.15);
+    placeBlob(tableBlobs[i + 1], hm, pt.x - pw.x, pt.z - pw.z, hl, 0.11 * k, hm.y - tableState.top);
+  });
+}
+
+/* ---------- اتجاه الكف: الأصابع والإبهام من هيكل العظام (بلا افتراض عن وضع T) ---------- */
+const palmCache = {};
+function palmFrame(side) {
+  if (palmCache[side]) return palmCache[side];
+  const m1 = boneMap.get(side + "handmiddle1"), th = boneMap.get(side + "handthumb1");
+  if (!m1 || !th) return null;
+  const f = m1.position.clone().normalize();
+  const t = th.position.clone(); t.addScaledVector(f, -t.dot(f)).normalize();
+  const n = (side === "left" ? f.clone().cross(t) : t.clone().cross(f)).normalize();   // عمودي الكف (للخارج من الراحة)
+  return (palmCache[side] = { f, n });
+}
+function alignPair(f0, n0, f1, n1) {
+  const q1 = new Q().setFromUnitVectors(f0, f1);
+  const a = n0.clone().applyQuaternion(q1); a.addScaledVector(f1, -a.dot(f1)).normalize();
+  const b = n1.clone(); b.addScaledVector(f1, -b.dot(f1)).normalize();
+  const ang = Math.atan2(f1.dot(a.clone().cross(b)), a.dot(b));
+  return new Q().setFromAxisAngle(f1, ang).multiply(q1);
+}
+function flatQuat(side, sg) {
+  const pf = palmFrame(side);
+  return pf ? alignPair(pf.f, pf.n, new V3(-sg * 0.14, 0, 1).normalize(), new V3(0, -1, 0)) : null;   // الأصابع للأمام والراحة لأسفل
+}
+
+/* ---------- حلّ الذراع (مفصلان): يضع المعصم عند الهدف مع الحفاظ على مستوى الكوع ---------- */
+function solveHand(s, st, t, dt) {
+  const side = s === "l" ? "left" : "right", sg = s === "l" ? 1 : -1;
+  const arm = boneMap.get(side + "arm"), fore = boneMap.get(side + "forearm"), hand = boneMap.get(side + "hand");
+  const tipB = boneMap.get(side + "handmiddle4") || boneMap.get(side + "handmiddle3") || boneMap.get(side + "handmiddle1");
+  if (!arm || !fore || !hand || !tipB || !palmFrame(side)) return;
+  const k = kS(), S = IKS[s], top = tableState ? tableState.top : -99;
+  const Ps = arm.getWorldPosition(_ik.Ps), Pe = fore.getWorldPosition(_ik.Pe), Pw = hand.getWorldPosition(_ik.Pw), Pt = tipB.getWorldPosition(_ik.Pt);
+  const L1 = Ps.distanceTo(Pe), L2 = Pe.distanceTo(Pw), tipOff = Pt.clone().sub(Pw);
+  const busy = st.busy[s === "l" ? "L" : "R"] || 0;
+  const rwT = CFG.handsOnTable && tableState
+    ? (D.speaking ? CFG.restWeightSpeaking : CFG.restWeightSilent) * (1 - gestW[s]) * (1 - busy) : 0;
+  S.rw += (rwT - S.rw) * (1 - Math.exp(-dt * 4));
+  const rw = S.rw;
+
+  /* 1) الهدف الأساسي: المزج بين وضع الحركة الحالي ووضع الراحة على الطاولة، مع تنعيم */
+  const tipFlat = new V3(-sg * 0.14, 0, 1).normalize().multiplyScalar(tipOff.length());
+  const tipEff = tipOff.clone().lerp(tipFlat, S.ow);               // اتجاه الأصابع المتوقع بعد تسطيح الكف
+  const T0 = Pw.clone();
+  if (rw > 0.005) {
+    const zRest = tableState.zNear + 0.07 * k;
+    const zMax = camState.half ? maxZVisible(top + 0.012 * k) - Math.hypot(tipFlat.x, tipFlat.z) * 0.95 : zRest;
+    T0.lerp(new V3(sg * 0.19 * k, top + 0.035 * k, clamp(Math.min(zRest, zMax), tableState.zNear - 0.05 * k, zRest)), rw);
+  }
+  S.corr.lerp(T0.sub(Pw), 1 - Math.exp(-dt * 12));
+  const T = Pw.clone().add(S.corr);
+  /* 2) قيود صارمة بعد التنعيم (فورية): لا اختراق للطاولة، وظهور اليد والأصابع داخل الإطار */
+  const onTable = (p) => tableState && Math.abs(p.x) < tableState.halfW && p.z > tableState.zNear - 0.05 * k && p.z < tableState.zFar;
+  if (tableState) {
+    if (onTable(T) && T.y < top + 0.032 * k) T.y = top + 0.032 * k;
+    const te = T.clone().add(tipEff);
+    if (onTable(te) && te.y < top + 0.01 * k) T.y += top + 0.01 * k - te.y;
+  }
+  if (CFG.keepHandsVisible && camState.half) {
+    for (const off of [new V3(), tipEff]) {
+      const need = Math.max(minYVisible(T.z + off.z), minYUnoccluded(T.z + off.z, 0.012 * k)) - (T.y + off.y);
+      if (need > 0) T.y += need;
+    }
+    for (const off of [new V3(), tipEff]) {
+      const xl = 0.9 * camState.half * camState.aspect * (camState.dist - (T.z + off.z)), x = T.x + off.x;
+      if (Math.abs(x) > xl) T.x -= Math.sign(x) * (Math.abs(x) - xl);
+    }
+  }
+  if (T.distanceTo(Pw) < 0.002 * k && rw < 0.01) { S.ow = 0; return; }
+
+  const flat = flatQuat(side, sg);
+  const place = (Tt, lift = 0) => {                                  // مفصلان: الكوع على مستوى الكوع الحالي مع ميل نحو وضع الراحة (للخارج وللأسفل)
+    const P1 = arm.getWorldPosition(new V3()), P2 = fore.getWorldPosition(new V3()), P3 = hand.getWorldPosition(new V3());
+    const l1 = P1.distanceTo(P2), l2 = P2.distanceTo(P3);
+    const toT = Tt.clone().sub(P1), d0 = toT.length() || 1e-6, D1 = toT.clone().divideScalar(d0);
+    const d = clamp(d0, Math.abs(l1 - l2) + 1e-3, l1 + l2 - 1e-3);
+    const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d), h = Math.sqrt(Math.max(l1 * l1 - a * a, 0));
+    const nrm = (v, fb) => { const l = v.length(); return l < 1e-6 ? fb.clone() : v.divideScalar(l); };
+    const poleDef = nrm(new V3(sg * 0.45, -0.75, -0.35).addScaledVector(D1, -(sg * 0.45 * D1.x - 0.75 * D1.y - 0.35 * D1.z)), new V3(0, -1, 0));
+    const eCur = P2.clone().sub(P1); eCur.addScaledVector(D1, -eCur.dot(D1));
+    const pole = nrm((eCur.lengthSq() > 1e-8 ? eCur.normalize() : poleDef.clone()).multiplyScalar(1 - rw).addScaledVector(poleDef, rw), poleDef);
+    const E = P1.clone().addScaledVector(D1, a).addScaledVector(pole, h), Tf = P1.clone().addScaledVector(D1, d);
+    const prox = tableState ? clamp(1 - (Tf.y - (top + 0.032 * k)) / (0.12 * k), 0, 1) : 0;
+    S.ow += (rw * prox - S.ow) * (1 - Math.exp(-dt * 6));
+    const pw = arm.parent.getWorldQuaternion(new Q()), aw = arm.getWorldQuaternion(new Q()), fw = fore.getWorldQuaternion(new Q()), hw = hand.getWorldQuaternion(new Q());
+    const q1 = new Q().setFromUnitVectors(P2.clone().sub(P1).normalize(), E.clone().sub(P1).normalize());
+    const aw2 = q1.clone().multiply(aw);
+    const q2 = new Q().setFromUnitVectors(P3.clone().sub(P2).normalize().applyQuaternion(q1), Tf.clone().sub(E).normalize());
+    const fw2 = q2.clone().multiply(q1).multiply(fw);
+    let hd = flat && S.ow > 0.001 ? hw.clone().slerp(flat, S.ow) : hw.clone();
+    if (lift > 1e-4) {                                                // رفع أطراف الأصابع تدريجياً بزاوية تتناسب مع التجاوز (بلا قفزات)
+      const ax = tipEff.clone().normalize().cross(new V3(0, 1, 0));
+      hd = new Q().setFromAxisAngle(ax.lengthSq() > 1e-6 ? ax.normalize() : new V3(-sg, 0, 0), lift).multiply(hd);
+    }
+    arm.quaternion.copy(pw.clone().invert().multiply(aw2)).normalize();
+    fore.quaternion.copy(aw2.clone().invert().multiply(fw2)).normalize();
+    hand.quaternion.copy(fw2.clone().invert().multiply(hd)).normalize();
+    return prox;
+  };
+  let prox = place(T), lift = 0;
+  /* تحقق بعد التطبيق (حتى 3 محاولات): المعصم تحت الطاولة أو خارج الإطار يُرفع، وطرف الأصابع يُرفع بإمالة الكف */
+  if (tableState || CFG.keepHandsVisible) {
+    const handLen = Math.max(0.06 * k, tipOff.length());
+    for (let it = 0; it < 3; it++) {
+      model.updateMatrixWorld(true);
+      const w2 = hand.getWorldPosition(new V3()), t2 = tipB.getWorldPosition(new V3());
+      let needW = 0, needT = 0;
+      if (tableState) {
+        if (onTable(w2)) needW = Math.max(needW, top + 0.03 * k - w2.y);
+        if (onTable(t2)) needT = Math.max(needT, top + 0.008 * k - t2.y);
+      }
+      if (CFG.keepHandsVisible && camState.half) {
+        needW = Math.max(needW, minYVisible(w2.z, 0.93) - w2.y, minYUnoccluded(w2.z, 0.01 * k) - w2.y);
+        needT = Math.max(needT, minYVisible(t2.z, 0.93) - t2.y, minYUnoccluded(t2.z, 0.01 * k) - t2.y);
+      }
+      if (needW <= 0.002 * k && needT <= 0.002 * k) break;
+      if (needW > 0) T.y += needW * 0.8;
+      if (needT > 0) lift = Math.min(0.9, lift + needT / handLen * 0.9);
+      prox = place(T, lift);
+    }
+  }
+  const wF = rw * 0.85 * prox;                                      // أصابع مسترخية شبه مفرودة عند الاستقرار
+  if (wF > 0.01) { computeHandQuats(FLATPOSE, t); for (const hr of handRig) if (hr.side === s) hr.bone.quaternion.slerp(hr.q, wF); }
+}
+function handsStep(st, t, dt) {
+  if (!(CFG.handsOnTable || CFG.keepHandsVisible) || !camState.half) return;
+  model.updateMatrixWorld(true);
+  solveHand("l", st, t, dt);
+  solveHand("r", st, t, dt);
+}
+
+/* ============================================================================
    الخلفية والكاميرا والإضاءة
    ============================================================================ */
 function loadImage(url) {
@@ -1981,17 +2225,21 @@ function calculateCamera() {
   const Hh = box.max.y - box.min.y;
   const crown = metrics.crown ?? box.max.y;
   const eye = metrics.eye ?? crown - 0.09 * Hh;
-  const bottomY = box.min.y + CFG.bottom * Hh;
+  const kk = Hh / 1.78, hipsB = boneMap.get("hips");
+  model.updateMatrixWorld(true);
+  const navelY = hipsB ? hipsB.getWorldPosition(new V3()).y + 0.14 * kk : box.min.y + 0.6 * Hh;
+  const bottomY = CFG.frameFromNavel ? navelY - CFG.navelMargin * kk : box.min.y + CFG.bottom * Hh;
   const visibleH = (crown - bottomY) / (1 - CFG.headroom);
   const topEdge = crown + CFG.headroom * visibleH;
   const centerY = (topEdge + bottomY) / 2;
   const dist = (visibleH / 2) / Math.tan(THREE.MathUtils.degToRad(BASE_FOV / 2));
   const camY = CFG.cameraEyeLevel ? eye - CFG.cameraBelowEyes : centerY + CFG.cameraHeightOffset;
-  camState = { visibleH, dist, shift: camY - centerY };
+  camState = { visibleH, dist, shift: camY - centerY, camY, centerY, half: visibleH / 2 / dist, s0: (centerY - camY) / dist, aspect: innerWidth / innerHeight };
   camera.position.set(avatarPos.x - wallDir.x * dist, camY, avatarPos.z - wallDir.z * dist);
   camera.lookAt(camera.position.x + wallDir.x, camY, camera.position.z + wallDir.z);
   applyView();
   camera.updateMatrixWorld(true);
+  console.log("Frame bottom " + bottomY.toFixed(2) + " m (navel " + navelY.toFixed(2) + " m)");
   console.log("Camera: eye " + eye.toFixed(2) + " m, crown " + crown.toFixed(2) + " m, camera y " + camY.toFixed(2) + " m, frame height " + visibleH.toFixed(2) + " m, headroom " + (CFG.headroom * 100).toFixed(0) + "%");
   return { headTop: crown, bottomY, H: Hh };
 }
@@ -2004,8 +2252,15 @@ function addAvatarLights(info) {
     scene.add(l); scene.add(l.target);
   };
   const rim = bgColor.clone().lerp(new THREE.Color(0xffffff), 0.35);
-  dl(0xfff0dc, 2.5, 0.8, 0.7, 1.2);
-  dl(0xc9d8ff, 0.9, -1.0, 0.2, 1.0);
+  const fl = clamp(CFG.frontLight, 0, 2);
+  dl(0xfff0dc, 2.5 * (1 - 0.3 * Math.min(fl, 1)), 0.8, 0.7, 1.2);
+  dl(0xc9d8ff, 0.9 * (1 - 0.3 * Math.min(fl, 1)), -1.0, 0.2, 1.0);
+  if (fl > 0) {                                        // ضوء أمامي ناعم فوق الكاميرا بنحو 15 درجة
+    const l = new THREE.DirectionalLight(0xfff5e8, 1.9 * fl * AVATAR_LIGHT);
+    l.position.set(camera.position.x, camera.position.y + 0.25 * Hh, camera.position.z);
+    l.target.position.copy(head);
+    scene.add(l); scene.add(l.target);
+  }
   dl(rim, 2.0, -0.5, 0.8, -0.9);
   dl(rim, 1.4, 0.6, 0.8, -0.9);
   const sky = bgColor.clone().lerp(new THREE.Color(0xffffff), 0.5);
@@ -2032,8 +2287,13 @@ window.renderFrame = function (timeSec = 0, deltaSec = 1 / 30, volume = 0) {
     const st = guard("evaluate", () => evaluate(timeSec)) || { pose: {}, face: {}, lipGain: 1, busy: {} };
     guard("micro", () => addMicro(st, timeSec));
     guard("compose", () => composeSkeleton(st, drive, timeSec));
+    guard("hands", () => handsStep(st, timeSec, deltaSec));
     guard("gaze", () => applyGaze(st.face));
-    if (CFG.armCollision) guard("collision", () => resolveArmCollisions(drive ? 1.8 : 1));
+    if (CFG.armCollision) {
+      guard("collision", () => resolveArmCollisions(drive ? 1.8 : 1));
+      guard("hands2", () => handsStep(st, timeSec, 1e-3));          // المرور الأخير: اليدان لهما الكلمة الأخيرة بعد التصادم
+    }
+    guard("shadows", () => updateTableShadows());
     guard("face", () => updateFace(st.face, st.lipGain, timeSec));
     if (pen) pen.visible = penVisible;
   }
@@ -2066,6 +2326,7 @@ async function init() {
   await loadMocap();
   measurePosedHead();
   const info = calculateCamera();
+  try { buildTable(); } catch (e) { console.warn("table: " + e.message); tableState = null; }
   addAvatarLights(info);
 
   modelReady = true;
@@ -2077,6 +2338,7 @@ window.readyPromise = init().catch((e) => { console.error("MODEL_INIT_ERROR:", e
 
 addEventListener("resize", () => {
   renderer.setSize(innerWidth, innerHeight, false);
+  camState.aspect = innerWidth / innerHeight;
   applyView();
 });
 </script>
